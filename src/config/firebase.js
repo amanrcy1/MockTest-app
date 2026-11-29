@@ -15,21 +15,15 @@ const requiredEnvVars = [
   'VITE_FIREBASE_PROJECT_ID',
 ];
 
-// Check for required environment variables
+// Check for required environment variables before initializing the SDK. Letting
+// initialization continue with an incomplete config can leave `auth` undefined
+// and cause a less useful failure later inside AuthProvider.
 const missing = requiredEnvVars.filter((key) => !import.meta.env[key]);
 if (missing.length > 0) {
   const errorMsg = `Missing Firebase environment variables: ${missing.join(', ')}`;
-
-  if (import.meta.env.PROD) {
-    // In production, throw error to prevent app from running with missing config
-    throw new Error(errorMsg);
-  } else if (import.meta.env.DEV) {
-    // In development, only warn
-    console.warn(
-      `[WARNING] ${errorMsg}\n` +
-        'Create a .env file in your project root. See .env.example for reference.'
-    );
-  }
+  throw new Error(
+    `${errorMsg}. Create a .env file in the project root using .env.example as a template.`
+  );
 }
 
 const firebaseConfig = {
@@ -64,9 +58,9 @@ try {
     });
   }
 } catch (error) {
-  if (import.meta.env.DEV) {
-    console.error('Firebase initialization error:', error.message);
-  }
+  // Never export partially initialized services. Consumers should see the
+  // original initialization failure instead of crashing later with undefined.
+  throw new Error(`Firebase initialization failed: ${error.message}`, { cause: error });
 }
 
 export { auth, db, storage };
