@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import { render, waitFor } from '@testing-library/react';
-import MockTest from '../MockTest';
+import MockTestPage from '../pages/MockTestPage';
 import { useAuth } from '../../../context/AuthContext';
 import { getDocs } from 'firebase/firestore';
 import { __mockNavigate as mockNavigate, __mockLocation } from 'react-router-dom';
@@ -39,7 +39,7 @@ vi.mock('../../../hooks', () => ({
   })),
 }));
 
-vi.mock('../../../utils/examPatterns', () => ({
+vi.mock('../../../shared/config/examPatterns', () => ({
   EXAM_PATTERNS: {
     CDS: {
       name: 'CDS',
@@ -95,30 +95,30 @@ describe('MockTest Page', () => {
 
   it('should redirect if no examType', async () => {
     __mockLocation.state = null;
-    render(<MockTest />);
+    render(<MockTestPage />);
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/test-selection'));
   });
 
   it('should redirect if insufficient questions', async () => {
     getDocs.mockResolvedValue({ docs: [], empty: true, size: 0, forEach: vi.fn() });
-    render(<MockTest />);
+    render(<MockTestPage />);
     await waitFor(() =>
       expect(mockNavigate).toHaveBeenCalledWith('/test-selection', expect.anything())
     );
   });
 
   it('should fetch questions from firestore', async () => {
-    render(<MockTest />);
+    render(<MockTestPage />);
     await waitFor(() => expect(getDocs).toHaveBeenCalled());
   });
 
   it('should use anti-cheat measures', () => {
-    render(<MockTest />);
+    render(<MockTestPage />);
     expect(hooks.useAntiCheat).toHaveBeenCalled();
   });
 
   it('should use navigation block', () => {
-    render(<MockTest />);
+    render(<MockTestPage />);
     expect(hooks.useNavigationBlock).toHaveBeenCalled();
   });
 });

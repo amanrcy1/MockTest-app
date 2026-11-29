@@ -1,17 +1,15 @@
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { addDoc, collection, getDocs, query, where } from 'firebase/firestore';
-import toast, { messages } from '../../utils/toast';
-import { db } from '../../config/firebase';
-import { useAuth } from '../../context/AuthContext';
-import { EXAM_PATTERNS } from '../../utils/examPatterns';
+import toast, { messages } from '../../../utils/toast';
+import { useAuth } from '../../../context/AuthContext';
+import { EXAM_PATTERNS } from '../../../shared/config/examPatterns';
+import { STORAGE_KEYS } from '../../../shared/config/constants';
 import {
-  calculateScore,
   formatTime,
   getQuestionStatus,
   getStatusColor,
   shuffleArray,
-} from '../../utils/testUtils';
+} from '../../../utils/testUtils';
 import {
   useKeyboardShortcuts,
   useNavigationBlock,
@@ -20,9 +18,16 @@ import {
   useTestSession,
   useBookmarks,
   useErrorReport,
-} from '../../hooks';
-import { ViolationModal, PageSpinner, ResumePrompt, ReportModal, Timer } from '../../components';
-import logger from '../../utils/logger';
+} from '../../../hooks';
+import { ViolationModal, PageSpinner, ResumePrompt, ReportModal, Timer } from '../../../components';
+import logger from '../../../utils/logger';
+import { fetchMockTestQuestions, submitMockTestAttempt } from '../services/mockTestService';
+import {
+  buildInitialResponses,
+  buildSectionedQuestions,
+  getActiveTotalDurationSeconds,
+  getRequiredQuestionCount,
+} from '../utils/sectionBuilder';
 
 const MockTest = () => {
   const navigate = useNavigate();
@@ -48,8 +53,10 @@ const MockTest = () => {
   const [resumeData, setResumeData] = useState(null);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState(false);
   const [showMobilePalette, setShowMobilePalette] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const timerRef = useRef(null);
+  const submittingRef = useRef(false);
   const questionStartRef = useRef(null);
   const lastQuestionIndexRef = useRef(null);
   const questionCardRef = useRef(null);
@@ -64,10 +71,12 @@ const MockTest = () => {
 
   // Shared hooks
   const sessionStorageKey =
-    singlePaper && sectionId ? `mockTestSession_${sectionId}` : 'mockTestSession';
+    singlePaper && sectionId
+      ? `${STORAGE_KEYS.MOCK_TEST_SESSION}_${sectionId}`
+      : STORAGE_KEYS.MOCK_TEST_SESSION;
   const { saveSession, loadSavedSession, clearSession } = useTestSession(
     sessionStorageKey,
-    'activeTestSession',
+    STORAGE_KEYS.ACTIVE_SESSION,
     { mode: 'mock', examType, userId: currentUser?.uid }
   );
   const { bookmarkMap, loadBookmarks, toggleBookmark } = useBookmarks(currentUser?.uid, examType);
@@ -147,104 +156,25 @@ const MockTest = () => {
     }
   }, []);
 
-  const buildSectionedQuestions = useCallback(
-    (allQuestions) => {
-      if (!examPattern) return { selectedQuestions: [], sectionMeta: [] };
-
-      // Single paper mode: only build one section
-      if (singlePaper && sectionId) {
-        const targetSection = examPattern.sections.find((s) => s.id === sectionId);
-        if (!targetSection) return { selectedQuestions: [], sectionMeta: [] };
-
-        let sectionQuestions = allQuestions.filter((q) => q.subject === targetSection.name);
-        if (sectionQuestions.length < targetSection.totalQuestions) {
-          return { selectedQuestions: [], sectionMeta: [] };
-        }
-        sectionQuestions = sectionQuestions.slice(0, targetSection.totalQuestions);
-
-        const sectionMeta = [
-          {
-            ...targetSection,
-            startIndex: 0,
-            endIndex: sectionQuestions.length - 1,
-          },
-        ];
-        return { selectedQuestions: sectionQuestions, sectionMeta };
-      }
-
-      // Multi-section mode (original behavior)
-      const totalRequired = examPattern.sections.reduce(
-        (sum, section) => sum + section.totalQuestions,
-        0
-      );
-
-      if (allQuestions.length < totalRequired) {
-        return { selectedQuestions: [], sectionMeta: [] };
-      }
-
-      let remaining = [...allQuestions];
-      const selectedQuestions = [];
-      const sectionMeta = [];
-
-      examPattern.sections.forEach((section) => {
-        let sectionQuestions = remaining.filter((question) => question.subject === section.name);
-
-        if (sectionQuestions.length > section.totalQuestions) {
-          sectionQuestions = sectionQuestions.slice(0, section.totalQuestions);
-        }
-
-        const selectedIds = new Set(sectionQuestions.map((q) => q.id));
-        remaining = remaining.filter((q) => !selectedIds.has(q.id));
-
-        if (sectionQuestions.length < section.totalQuestions) {
-          const needed = section.totalQuestions - sectionQuestions.length;
-          const fallback = remaining.slice(0, needed);
-          sectionQuestions = sectionQuestions.concat(fallback);
-          const fallbackIds = new Set(fallback.map((q) => q.id));
-          remaining = remaining.filter((q) => !fallbackIds.has(q.id));
-        }
-
-        const startIndex = selectedQuestions.length;
-        selectedQuestions.push(...sectionQuestions);
-        sectionMeta.push({
-          ...section,
-          startIndex,
-          endIndex: selectedQuestions.length - 1,
-        });
-      });
-
-      return { selectedQuestions, sectionMeta };
-    },
-    [examPattern?.sections, singlePaper, sectionId] // eslint-disable-line react-hooks/exhaustive-deps
-  );
-
   const fetchQuestions = useCallback(async () => {
     try {
       setLoading(true);
 
-      // Build query - for single paper, filter by subject too
-      const constraints = [where('examType', '==', examType)];
-      if (singlePaper && sectionName) {
-        constraints.push(where('subject', '==', sectionName));
-      }
-      const q = query(collection(db, 'questions'), ...constraints);
-      const snapshot = await getDocs(q);
+      const fetchedQuestions = await fetchMockTestQuestions({
+        examType,
+        singlePaper,
+        sectionName,
+      });
 
-      let allQuestions = snapshot.docs.map((doc) => ({
-        id: doc.id,
-        ...doc.data(),
-      }));
-
-      allQuestions = shuffleArray(allQuestions);
-
-      const { selectedQuestions, sectionMeta } = buildSectionedQuestions(allQuestions);
+      const allQuestions = shuffleArray(fetchedQuestions);
+      const { selectedQuestions, sectionMeta } = buildSectionedQuestions(
+        allQuestions,
+        examPattern,
+        { singlePaper, sectionId }
+      );
 
       if (selectedQuestions.length === 0) {
-        const targetSection =
-          singlePaper && sectionId ? examPattern.sections.find((s) => s.id === sectionId) : null;
-        const totalRequired = targetSection
-          ? targetSection.totalQuestions
-          : examPattern.sections.reduce((sum, section) => sum + section.totalQuestions, 0);
+        const totalRequired = getRequiredQuestionCount(examPattern, singlePaper, sectionId);
         toast.error(messages.INSUFFICIENT_QUESTIONS(totalRequired, allQuestions.length));
         navigate(singlePaper ? '/test/paper-selection' : '/test-selection', {
           state: singlePaper ? { examType } : undefined,
@@ -261,22 +191,7 @@ const MockTest = () => {
       setCurrentSectionIndex(0);
       setCurrentQuestionIndex(sectionMeta[0]?.startIndex || 0);
 
-      const initialResponses = randomizedQuestions.map((question, index) => {
-        const section = sectionMeta.find(
-          (meta) => index >= meta.startIndex && index <= meta.endIndex
-        );
-        return {
-          questionId: question.id,
-          selectedAnswer: null,
-          markedForReview: false,
-          timeTaken: 0,
-          visited: false,
-          locked: false,
-          marksPerQuestion: section?.marksPerQuestion ?? 1,
-          negativeMarking: section?.negativeMarking ?? 0,
-        };
-      });
-      setResponses(initialResponses);
+      setResponses(buildInitialResponses(randomizedQuestions, sectionMeta));
 
       // For single paper, use only that section's duration
       const totalTime = sectionMeta.reduce((sum, section) => sum + section.duration * 60, 0);
@@ -292,7 +207,6 @@ const MockTest = () => {
       });
     }
   }, [
-    buildSectionedQuestions,
     currentUser,
     examPattern,
     examType,
@@ -339,6 +253,10 @@ const MockTest = () => {
   }, []);
 
   const submitTest = useCallback(async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+
     try {
       recordTimeSpent();
       if (timerRef.current) {
@@ -351,39 +269,23 @@ const MockTest = () => {
         saveTimeoutRef.current = null;
       }
 
-      // For single paper, use only the active section's duration
-      const activeSections =
-        singlePaper && sectionId
-          ? examPattern.sections.filter((s) => s.id === sectionId)
-          : examPattern.sections;
-      const totalDurationSeconds = activeSections.reduce(
-        (sum, section) => sum + section.duration * 60,
-        0
-      );
+      const totalDurationSeconds = getActiveTotalDurationSeconds(examPattern, {
+        singlePaper,
+        sectionId,
+      });
 
-      const scoreData = calculateScore(responses, questions);
-      const testData = {
-        userId: currentUser.uid,
+      const { testId, scoreData } = await submitMockTestAttempt({
+        userId: currentUser?.uid,
         examType,
-        testMode: 'mock',
-        ...(singlePaper && sectionId ? { sectionId, sectionName } : {}),
-        questions: questions.map((q) => q.id),
+        singlePaper,
+        sectionId,
+        sectionName,
+        questions,
         responses,
-        startTime: new Date(
-          Date.now() - (totalDurationSeconds - timeRemaining) * 1000
-        ).toISOString(),
-        endTime: new Date().toISOString(),
+        totalDurationSeconds,
         timeRemaining,
-        timeTaken: totalDurationSeconds - timeRemaining,
-        score: scoreData.totalMarks,
-        accuracy: scoreData.accuracy,
-        correct: scoreData.correct,
-        incorrect: scoreData.incorrect,
-        skipped: scoreData.skipped,
-        completed: true,
-      };
+      });
 
-      const docRef = await addDoc(collection(db, 'tests'), testData);
       clearSession();
 
       // Exit fullscreen before navigating
@@ -407,7 +309,7 @@ const MockTest = () => {
       } else {
         navigate('/test/result', {
           state: {
-            testId: docRef.id,
+            testId,
             questions,
             responses,
             examType,
@@ -416,6 +318,8 @@ const MockTest = () => {
         });
       }
     } catch (error) {
+      submittingRef.current = false;
+      setSubmitting(false);
       logger.error('Error submitting test:', error);
       toast.error(messages.TEST_SUBMIT_FAILED);
     }
@@ -1922,15 +1826,17 @@ const MockTest = () => {
             <div className="flex gap-3">
               <button
                 onClick={closeSubmitModal}
-                className="flex-1 bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 py-2.5 rounded-xl font-semibold hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
+                disabled={submitting}
+                className="flex-1 bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 py-2.5 rounded-xl font-semibold hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 onClick={submitTest}
-                className="flex-1 bg-gradient-to-r from-green-500 to-emerald-600 text-white py-2.5 rounded-xl font-semibold hover:from-green-600 hover:to-emerald-700 transition-all shadow-sm shadow-green-500/20"
+                disabled={submitting}
+                className="flex-1 bg-gradient-to-r from-green-500 to-emerald-600 text-white py-2.5 rounded-xl font-semibold hover:from-green-600 hover:to-emerald-700 transition-all shadow-sm shadow-green-500/20 disabled:opacity-50"
               >
-                Submit
+                {submitting ? 'Submitting...' : 'Submit'}
               </button>
             </div>
           </div>

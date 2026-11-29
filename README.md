@@ -111,8 +111,11 @@ Mockzam is a full-stack mock test platform built for UPSC aspirants preparing fo
 ```
 mockzam/
 ├── api/                          # Vercel serverless functions
+│   ├── _cors.js                  #   Shared CORS & same-origin validation
+│   ├── _firebaseAdmin.js         #   Shared Firebase Admin init, auth, rate limit fallback
 │   ├── ai-chat.js                #   AI doubt resolver chat endpoint
-│   └── ai-explanation.js         #   Per-question AI explanation endpoint
+│   ├── ai-explanation.js         #   Per-question AI explanation endpoint
+│   └── __tests__/                #   Serverless helper unit tests
 ├── public/                       # Static assets (copied to dist/)
 │   ├── favicon.svg / .ico        #   App favicon (SVG + ICO fallback)
 │   ├── logo.svg                  #   App logo
@@ -124,64 +127,28 @@ mockzam/
 │   ├── generate-questions.cjs    #   CDS question generator
 │   └── generate-remaining-exams.cjs # CSAT/IAS question generator
 ├── src/
-│   ├── components/
-│   │   ├── layout/               #   TopNav, BottomNav
-│   │   ├── test/                 #   QuestionCard, QuestionPalette, Timer, ViolationModal
-│   │   ├── ui/                   #   Modal, StatsCard, AiChatWidget, ThemeToggle, etc.
-│   │   ├── ErrorBoundary.js      #   Global error boundary
-│   │   └── index.js              #   Barrel exports
-│   ├── config/
-│   │   └── firebase.js           #   Firebase app initialization + App Check
-│   ├── constants/
-│   │   └── index.js              #   Collection names, storage keys, test modes, thresholds
-│   ├── context/
-│   │   ├── AuthContext.js         #   Auth state, Google login, session management
-│   │   └── ThemeContext.js        #   Dark/light theme with system preference detection
-│   ├── hooks/
-│   │   ├── useAntiCheat.js       #   Fullscreen enforcement, violation tracking
-│   │   ├── useBookmarks.js       #   Bookmark CRUD operations
-│   │   ├── useErrorReport.js     #   Question error reporting
-│   │   ├── useKeyboardShortcuts.js#  Keyboard event handling
-│   │   ├── useLocalStorage.js    #   Persistent state in localStorage
-│   │   ├── useOptimizedFetch.js  #   Fetch with caching
-│   │   ├── usePWAInstall.js      #   PWA install prompt handling
-│   │   ├── useSessionTimeout.js  #   30-min inactivity auto-logout
-│   │   ├── useTestSession.js     #   Test session persistence (resume after refresh)
-│   │   ├── useTestState.js       #   Question navigation, answer tracking
-│   │   ├── useTimer.js           #   Countdown timer with pause/resume
-│   │   └── useVisibilityTracking.js # Tab switch & window blur detection
-│   ├── pages/
-│   │   ├── admin/                #   Dashboard, AddQuestion, ManageQuestions, BulkUpload,
-│   │   │                         #   Users, ErrorReports, Bookmarks
-│   │   ├── auth/                 #   Google sign-in page
-│   │   ├── legal/                #   TermsOfService, PrivacyPolicy
-│   │   ├── test/                 #   MockTest, PracticeMode, CustomTest, CustomTestSetup,
-│   │   │                         #   TestResult, TestHistory, TestSelection, PaperSelection
-│   │   ├── user/                 #   Dashboard, Profile, Leaderboard, Bookmarks
-│   │   ├── Landing.js            #   Public landing page with demo quiz
-│   │   ├── NotFound.js           #   404 page
-│   │   └── Onboarding.js         #   First-time user setup (name, exam target)
-│   ├── services/
-│   │   ├── aiService.js          #   AI explanation generation with caching
-│   │   ├── bookmarkService.js    #   Bookmark Firestore operations
-│   │   ├── chatService.js        #   AI chat messaging
-│   │   ├── questionService.js    #   Question fetching with in-memory cache
-│   │   ├── testService.js        #   Test results, history, leaderboard, stats
-│   │   └── userService.js        #   User profile CRUD
-│   ├── utils/
-│   │   ├── auditLog.js           #   Admin action audit logging
-│   │   ├── avatarUtils.js        #   Safe photo URL handling
-│   │   ├── errorTracking.js      #   Error logging (Sentry-ready)
-│   │   ├── examPatterns.js       #   Exam configs (CDS, IAS-GS, IAS-CSAT, CSAT)
-│   │   ├── logger.js             #   Dev/prod-aware console logger
-│   │   ├── performance.js        #   Web Vitals, long task detection
-│   │   ├── securityUtils.js      #   Rate limiters, CSP, secure storage
-│   │   ├── testUtils.js          #   Shuffling, scoring, email validation
-│   │   └── toast.js              #   Toast notification helpers
-│   ├── App.js                    #   Root component with routing
-│   ├── index.js                  #   Entry point
-│   ├── index.css                 #   Global styles + Tailwind directives
-│   └── setupTests.js             #   Vitest setup
+│   ├── features/                 # Feature-based modules (incremental migration)
+│   │   └── mock-test/            #   Mock test execution & results feature
+│   │       ├── pages/            #     MockTestPage, TestResultPage
+│   │       ├── services/         #     mockTestService (Firestore & AI boundary)
+│   │       ├── utils/            #     sectionBuilder, resultAnalytics (pure logic)
+│   │       ├── tests/            #     Feature unit, service, and page tests
+│   │       └── index.js          #     Public feature exports
+│   ├── shared/                   # Domain-independent shared infrastructure & config
+│   │   ├── config/               #   constants.js, examPatterns.js
+│   │   └── lib/                  #   firebase.js (SDK init + App Check)
+│   ├── components/               # Legacy shared UI/layout/test components (being migrated)
+│   ├── config/                   # Compatibility re-export for shared/lib/firebase.js
+│   ├── constants/                # Compatibility re-export for shared/config/constants.js
+│   ├── context/                  # AuthContext, ThemeContext
+│   ├── hooks/                    # Shared & legacy test/UI hooks
+│   ├── pages/                    # Legacy route pages (admin, auth, practice/custom, user)
+│   ├── services/                 # Legacy Firestore/AI services
+│   ├── utils/                    # Legacy pure utilities + compatibility re-exports
+│   ├── App.js                    # Root component, providers, and route composition
+│   ├── index.js                  # Entry point
+│   ├── index.css                 # Global styles + Tailwind directives
+│   └── setupTests.js             # Vitest setup
 ├── .env / .env.example           # Environment variables
 ├── firebase.json                 # Firebase hosting config
 ├── firestore.rules               # Firestore security rules
@@ -509,12 +476,32 @@ storage/
 
 ---
 
-## Services Layer
+## Services Layer & Module Boundaries
 
-All Firestore operations are abstracted into service modules:
+### Dependency Direction
+- `src/App.js` (and future `src/app/`) composes `src/features/*` and `src/shared/*`.
+- `src/features/<feature>/` may import from `src/shared/*` (and legacy `src/components`, `src/hooks`, `src/utils` during migration).
+- `src/shared/` must **never** import from `src/features/*` or `src/App.js`.
+- Cross-feature imports must go through `src/features/<other-feature>/index.js` — never import internal files across features.
+- UI components and pages inside migrated features must access Firestore/Storage/HTTP endpoints only through their feature `services/` module (never import `firebase/firestore` or `db` directly in JSX components).
+
+### Adding a New Feature
+1. Create `src/features/<feature-name>/` with only the folders justified by its code:
+   - `pages/` or `components/` for feature UI
+   - `hooks/` for feature-specific React hooks
+   - `services/` for Firestore/API calls and ownership/input guards
+   - `utils/` for pure, side-effect-free domain logic (scoring, filtering, formatting)
+   - `tests/` for unit, service, and component tests
+   - `index.js` exporting the intentional public surface (pages, hooks, pure helpers)
+2. Keep `api/` serverless functions flat inside `api/` (with shared Node helpers prefixed with `_`, e.g., `api/_cors.js`, `api/_firebaseAdmin.js`, so Vercel does not deploy helpers as HTTP routes).
+3. Register lazy-loaded routes in `src/App.js` pointing to the feature's page or `index.js`.
+4. Verify with `npm run lint`, `npm test`, and `npm run build`.
+
+### Legacy Services (Being Migrated Incrementally)
 
 | Service | Responsibilities |
 |---------|-----------------|
+| `features/mock-test/services/mockTestService` | Mock test question fetching, submission, ownership-checked result loading, percentile calculation, AI explanation wrapper |
 | `questionService` | Fetch questions by exam/filters, in-memory cache (5-min TTL, max 50 entries) |
 | `testService` | Save test results, get history, leaderboard (best score per user), aggregate stats |
 | `userService` | Get/create/update user profiles, toggle admin status |

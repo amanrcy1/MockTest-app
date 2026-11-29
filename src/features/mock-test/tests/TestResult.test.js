@@ -1,8 +1,12 @@
 import { vi } from 'vitest';
 import { render, waitFor } from '@testing-library/react';
-import TestResult from '../TestResult';
+import TestResultPage from '../pages/TestResultPage';
 import { getDocs } from 'firebase/firestore';
 import { __mockNavigate as mockNavigate, __mockLocation } from 'react-router-dom';
+
+vi.mock('../../../context/AuthContext', () => ({
+  useAuth: () => ({ currentUser: { uid: 'user1' }, userDetails: { isAdmin: false } }),
+}));
 
 const mockQuestions = [
   {
@@ -40,7 +44,7 @@ describe('TestResult Page', () => {
   });
 
   it('should render results page', async () => {
-    render(<TestResult />);
+    render(<TestResultPage />);
     await waitFor(() => {
       const body = document.body.textContent;
       expect(body).toMatch(/score|result|correct/i);
@@ -49,17 +53,17 @@ describe('TestResult Page', () => {
 
   it('should redirect to dashboard if no test data', async () => {
     __mockLocation.state = {};
-    render(<TestResult />);
+    render(<TestResultPage />);
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/dashboard'));
   });
 
   it('should calculate percentile from firestore', async () => {
-    render(<TestResult />);
+    render(<TestResultPage />);
     await waitFor(() => expect(getDocs).toHaveBeenCalled());
   });
 
   it('should show subject performance', async () => {
-    render(<TestResult />);
+    render(<TestResultPage />);
     await waitFor(() => {
       const body = document.body.textContent;
       expect(body.toLowerCase()).toMatch(/english/);

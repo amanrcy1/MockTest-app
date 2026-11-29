@@ -41,7 +41,7 @@ vi.mock('react-router-dom', () => ({
 // FIREBASE MOCKS
 // ============================================
 
-vi.mock('./config/firebase', () => ({
+const firebaseMockFactory = vi.hoisted(() => () => ({
   auth: {
     currentUser: null,
     onAuthStateChanged: vi.fn(),
@@ -54,6 +54,9 @@ vi.mock('./config/firebase', () => ({
   db: {},
   storage: {},
 }));
+
+vi.mock('./config/firebase', firebaseMockFactory);
+vi.mock('./shared/lib/firebase', firebaseMockFactory);
 
 vi.mock('firebase/auth', () => ({
   getAuth: vi.fn(() => ({

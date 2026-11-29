@@ -1,4 +1,5 @@
 import { useCallback, useRef } from 'react';
+import { isValidSession } from '../utils/testUtils';
 
 /**
  * Shared session persistence logic for all test modes.
@@ -26,7 +27,11 @@ export const useTestSession = (sessionKey, activeKey, opts = {}) => {
       try {
         localStorage.setItem(
           sessionKey,
-          JSON.stringify({ ...payload, updatedAt: new Date().toISOString() })
+          JSON.stringify({
+            ...payload,
+            userId: userId || payload.userId || null,
+            updatedAt: new Date().toISOString(),
+          })
         );
         localStorage.setItem(
           activeKey,
@@ -79,6 +84,10 @@ export const useTestSession = (sessionKey, activeKey, opts = {}) => {
       if (!raw) return null;
       try {
         const saved = JSON.parse(raw);
+        if (!isValidSession(saved, userId)) {
+          localStorage.removeItem(sessionKey);
+          return null;
+        }
         if (matchFn && !matchFn(saved)) return null;
         return saved;
       } catch {
@@ -86,7 +95,7 @@ export const useTestSession = (sessionKey, activeKey, opts = {}) => {
         return null;
       }
     },
-    [sessionKey]
+    [sessionKey, userId]
   );
 
   /** Clear session data from localStorage */

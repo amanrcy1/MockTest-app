@@ -19,9 +19,13 @@ const AddQuestion = lazy(() => import('./pages/admin/AddQuestion'));
 const ManageQuestions = lazy(() => import('./pages/admin/ManageQuestions'));
 const BulkUpload = lazy(() => import('./pages/admin/BulkUpload'));
 const TestSelection = lazy(() => import('./pages/test/TestSelection'));
-const MockTest = lazy(() => import('./pages/test/MockTest'));
+const MockTest = lazy(() =>
+  import('./features/mock-test/pages/MockTestPage')
+);
 const PaperSelection = lazy(() => import('./pages/test/PaperSelection'));
-const TestResult = lazy(() => import('./pages/test/TestResult'));
+const TestResult = lazy(() =>
+  import('./features/mock-test/pages/TestResultPage')
+);
 const PracticeMode = lazy(() => import('./pages/test/PracticeMode'));
 const CustomTestSetup = lazy(() => import('./pages/test/CustomTestSetup'));
 const CustomTest = lazy(() => import('./pages/test/CustomTest'));

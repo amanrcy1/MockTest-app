@@ -17,6 +17,11 @@ service cloud.firestore {
              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true;
     }
 
+    function isSuperAdmin() {
+      return isSignedIn() &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isSuperAdmin == true;
+    }
+
     // Incoming data shorthand
     function incomingData() {
       return request.resource.data;
@@ -84,9 +89,13 @@ service cloud.firestore {
       allow create: if isOwner(userId) && isValidUserCreate(userId);
 
       allow update: if (isOwner(userId) && isValidOwnerUserUpdate())
-                    || isAdmin();
+                    || isSuperAdmin()
+                    || (isAdmin()
+                        && resource.data.isSuperAdmin != true
+                        && !("isAdmin" in request.resource.data.diff(resource.data).affectedKeys())
+                        && !("isSuperAdmin" in request.resource.data.diff(resource.data).affectedKeys()));
 
-      allow delete: if isAdmin();
+      allow delete: if isSuperAdmin() && resource.data.isSuperAdmin != true;
     }
 
     // ── questions ────────────────────────────────────────────
@@ -99,9 +108,21 @@ service cloud.firestore {
 
     // ── tests ────────────────────────────────────────────────
     // Users can read their own tests; admins can read all.
-    // Users can create tests only for themselves.
-    // Users can update their own tests (e.g. mark completed).
-    // Only admins can delete tests.
+    // Completed tests remain readable for client-side leaderboard/percentile queries
+    // until those aggregations move to Cloud Functions.
+    // Users can create valid test records only for themselves.
+    // Completed test records are immutable to regular users (prevents post-submit score tampering).
+
+    function isValidTestCreate() {
+      return incomingData().userId == request.auth.uid
+        && incomingData().examType is string
+        && incomingData().completed is bool
+        && incomingData().score is number
+        && incomingData().questions is list
+        && incomingData().responses is list
+        && incomingData().questions.size() > 0
+        && incomingData().responses.size() == incomingData().questions.size();
+    }
 
     match /tests/{testId} {
       allow read: if isSignedIn()
@@ -111,11 +132,9 @@ service cloud.firestore {
                     || isAdmin()
                   );
 
-      allow create: if isSignedIn()
-                    && incomingData().userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidTestCreate();
 
-      allow update: if isSignedIn()
-                    && resource.data.userId == request.auth.uid;
+      allow update: if isAdmin();
 
       allow delete: if isAdmin();
     }

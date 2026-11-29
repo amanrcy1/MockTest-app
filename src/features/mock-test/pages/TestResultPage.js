@@ -1,17 +1,27 @@
 import { useCallback, useEffect, useState, useRef } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
-import toast, { messages } from '../../utils/toast';
-import { db } from '../../config/firebase';
-import { calculateScore, formatTime } from '../../utils/testUtils';
-import { generateExplanation } from '../../services/aiService';
-import logger from '../../utils/logger';
+import toast, { messages } from '../../../utils/toast';
+import { useAuth } from '../../../context/AuthContext';
+import { calculateScore, formatTime } from '../../../utils/testUtils';
+import logger from '../../../utils/logger';
 import ReactMarkdown from 'react-markdown';
+import {
+  explainQuestionWithAi,
+  fetchExamPercentile,
+  fetchTestResultById,
+} from '../services/mockTestService';
+import {
+  computeSubjectPerformance,
+  computeTimeSummary,
+  computeTopicPerformance,
+  getWeakestTopic,
+} from '../utils/resultAnalytics';
 
 const TestResult = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { testId: urlTestId } = useParams();
+  const { currentUser, userDetails } = useAuth() || {};
   const solutionsRef = useRef(null);
 
   const [testData, setTestData] = useState({
@@ -56,25 +66,8 @@ const TestResult = () => {
       return;
     }
     try {
-      const q = query(
-        collection(db, 'tests'),
-        where('examType', '==', examType),
-        where('completed', '==', true)
-      );
-      const snapshot = await getDocs(q);
-
-      const allScores = [];
-      snapshot.forEach((doc) => {
-        const testData = doc.data();
-        const score = calculateScore(testData.responses, questions);
-        allScores.push(score.totalMarks);
-      });
-
       const myScore = calculateScore(responses, questions).totalMarks;
-      const belowMe = allScores.filter((score) => score < myScore).length;
-      const computedPercentile =
-        allScores.length > 0 ? ((belowMe / allScores.length) * 100).toFixed(2) : 100;
-
+      const computedPercentile = await fetchExamPercentile({ examType, myScore });
       setPercentile(computedPercentile);
       setLoading(false);
     } catch (error) {
@@ -90,46 +83,39 @@ const TestResult = () => {
       return;
     }
 
-    // If we have a testId in URL, fetch from Firestore
+    // If we have a testId in URL, fetch from Firestore via feature service
     if (urlTestId) {
       const fetchTestData = async () => {
         setFetchingTest(true);
         try {
-          const testDoc = await getDoc(doc(db, 'tests', urlTestId));
-          if (!testDoc.exists()) {
+          const result = await fetchTestResultById(urlTestId, {
+            currentUserId: currentUser?.uid || null,
+            isAdmin: Boolean(userDetails?.isAdmin),
+          });
+          if (!result) {
             toast.error('Test result not found.');
             navigate('/dashboard');
             return;
           }
-          const data = testDoc.data();
-          // Fetch full question objects from their IDs
-          const questionIds = data.questions || [];
-          if (questionIds.length === 0) {
+          if (result.questions.length === 0) {
             toast.error('No questions found for this test.');
             navigate('/dashboard');
             return;
           }
-          // Firestore 'in' queries support max 30 items, so batch them
-          const allQuestions = [];
-          for (let i = 0; i < questionIds.length; i += 30) {
-            const batch = questionIds.slice(i, i + 30);
-            const q = query(collection(db, 'questions'), where('__name__', 'in', batch));
-            const snap = await getDocs(q);
-            snap.forEach((d) => allQuestions.push({ id: d.id, ...d.data() }));
-          }
-          // Sort questions to match original order
-          const questionMap = Object.fromEntries(allQuestions.map((q) => [q.id, q]));
-          const orderedQuestions = questionIds.map((id) => questionMap[id]).filter(Boolean);
 
           setTestData({
-            questions: orderedQuestions,
-            responses: data.responses || [],
-            examType: data.examType,
-            testMode: data.testMode,
+            questions: result.questions,
+            responses: result.responses,
+            examType: result.examType,
+            testMode: result.testMode,
           });
         } catch (error) {
           logger.error('Error fetching test result:', error);
-          toast.error('Failed to load test result.');
+          toast.error(
+            error?.code === 'permission-denied'
+              ? 'You do not have permission to view this test result.'
+              : 'Failed to load test result.'
+          );
           navigate('/dashboard');
         } finally {
           setFetchingTest(false);
@@ -175,14 +161,9 @@ const TestResult = () => {
     }
 
     try {
-      const explanation = await generateExplanation({
-        questionText: question.questionText,
-        options: question.options,
-        correctAnswer: question.correctAnswer,
+      const explanation = await explainQuestionWithAi({
+        question,
         userAnswer: response.selectedAnswer,
-        subject: question.subject,
-        topic: question.topic,
-        existingSolution: question.solution,
         learningProfile,
       });
 
@@ -215,51 +196,10 @@ const TestResult = () => {
   const totalAttempted = scoreData.correct + scoreData.incorrect + scoreData.skipped;
   const totalForBreakdown = totalAttempted || 1;
 
-  const subjectPerformance = {};
-  questions.forEach((question, index) => {
-    const subject = question.subject;
-    if (!subjectPerformance[subject]) {
-      subjectPerformance[subject] = { correct: 0, total: 0 };
-    }
-    subjectPerformance[subject].total++;
-    if (responses[index].selectedAnswer === question.correctAnswer) {
-      subjectPerformance[subject].correct++;
-    }
-  });
-
-  const topicPerformance = {};
-  questions.forEach((question, index) => {
-    const topic = question.topic || 'General';
-    if (!topicPerformance[topic]) {
-      topicPerformance[topic] = { correct: 0, total: 0 };
-    }
-    topicPerformance[topic].total++;
-    if (responses[index].selectedAnswer === question.correctAnswer) {
-      topicPerformance[topic].correct++;
-    }
-  });
-
-  const timeEntries = responses
-    .map((response, index) => ({
-      index,
-      timeTaken: response.timeTaken || 0,
-    }))
-    .filter((item) => item.timeTaken > 0);
-
-  const timeSummary = timeEntries.length
-    ? {
-        average: Math.round(
-          timeEntries.reduce((sum, item) => sum + item.timeTaken, 0) / timeEntries.length
-        ),
-        fastest: timeEntries.reduce((min, item) => (item.timeTaken < min.timeTaken ? item : min)),
-        slowest: timeEntries.reduce((max, item) => (item.timeTaken > max.timeTaken ? item : max)),
-        slowestList: [...timeEntries].sort((a, b) => b.timeTaken - a.timeTaken).slice(0, 5),
-      }
-    : null;
-
-  const weakestTopic = Object.entries(topicPerformance)
-    .map(([topic, data]) => ({ topic, accuracy: (data.correct / data.total) * 100 }))
-    .sort((a, b) => a.accuracy - b.accuracy)[0];
+  const subjectPerformance = computeSubjectPerformance(questions, responses);
+  const topicPerformance = computeTopicPerformance(questions, responses);
+  const timeSummary = computeTimeSummary(responses);
+  const weakestTopic = getWeakestTopic(topicPerformance);
 
   const nextAction =
     weakestTopic && weakestTopic.accuracy < 65
