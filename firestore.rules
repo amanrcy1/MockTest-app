@@ -78,13 +78,13 @@ service cloud.firestore {
     }
 
     // ── users ────────────────────────────────────────────────
-    // Users can read any profile (leaderboard, etc.).
+    // Users can read only their own profile; admins can read all.
     // Users can only create their own doc (uid must match).
     // Users can update their own profile but CANNOT promote themselves to admin.
-    // Only admins can delete users or toggle isAdmin.
+    // Only super-admins can delete users or toggle isAdmin/isSuperAdmin.
 
     match /users/{userId} {
-      allow read: if isSignedIn();
+      allow read: if isOwner(userId) || isAdmin();
 
       allow create: if isOwner(userId) && isValidUserCreate(userId);
 
@@ -98,7 +98,7 @@ service cloud.firestore {
       allow delete: if isSuperAdmin() && resource.data.isSuperAdmin != true;
     }
 
-    // ── questions ────────────────────────────────────────────
+    // ── questions (public prompt content only) ───────────────
     // All signed-in users can read. Only admins can write.
 
     match /questions/{questionId} {
@@ -106,35 +106,29 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
-    // ── tests ────────────────────────────────────────────────
-    // Users can read their own tests; admins can read all.
-    // Completed tests remain readable for client-side leaderboard/percentile queries
-    // until those aggregations move to Cloud Functions.
-    // Users can create valid test records only for themselves.
-    // Completed test records are immutable to regular users (prevents post-submit score tampering).
+    // ── questionKeys (protected answer keys & solutions) ─────
+    // Never readable by regular users; accessed by admins or server Admin SDK.
 
-    function isValidTestCreate() {
-      return incomingData().userId == request.auth.uid
-        && incomingData().examType is string
-        && incomingData().completed is bool
-        && incomingData().score is number
-        && incomingData().questions is list
-        && incomingData().responses is list
-        && incomingData().questions.size() > 0
-        && incomingData().responses.size() == incomingData().questions.size();
+    match /questionKeys/{questionId} {
+      allow read, write: if isAdmin();
     }
+
+    // ── testAttempts (server-only in-progress attempts) ──────
+    // Written and read exclusively by Vercel serverless Admin SDK.
+
+    match /testAttempts/{attemptId} {
+      allow read, write: if false;
+    }
+
+    // ── tests (private finalized results) ────────────────────
+    // Readable only by the owning user or an admin.
+    // Created and finalized exclusively by server Admin SDK (/api/attempt-submit).
 
     match /tests/{testId} {
       allow read: if isSignedIn()
-                  && (
-                    resource.data.userId == request.auth.uid
-                    || resource.data.completed == true
-                    || isAdmin()
-                  );
+                  && (resource.data.userId == request.auth.uid || isAdmin());
 
-      allow create: if isSignedIn() && isValidTestCreate();
-
-      allow update: if isAdmin();
+      allow create, update: if false;
 
       allow delete: if isAdmin();
     }

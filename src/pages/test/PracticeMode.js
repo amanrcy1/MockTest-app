@@ -1,26 +1,22 @@
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { addDoc, collection, getDocs, query, where } from 'firebase/firestore';
 import toast, { messages } from '../../utils/toast';
-import { db } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { EXAM_PATTERNS } from '../../utils/examPatterns';
 import {
-  calculateScore,
   getQuestionStatus,
   getStatusColor,
-  shuffleArray,
 } from '../../utils/testUtils';
 import {
   useKeyboardShortcuts,
   useNavigationBlock,
-  randomizeTest,
   useTestSession,
   useBookmarks,
   useErrorReport,
 } from '../../hooks';
 import { PageSpinner, ResumePrompt, ReportModal } from '../../components';
 import logger from '../../utils/logger';
+import { startServerAttempt, submitServerAttempt } from '../../shared/lib/attemptApi';
 
 const PracticeMode = () => {
   const navigate = useNavigate();
@@ -29,6 +25,7 @@ const PracticeMode = () => {
   const examType = location.state?.examType;
 
   const [loading, setLoading] = useState(true);
+  const [attemptId, setAttemptId] = useState(null);
   const [questions, setQuestions] = useState([]);
   const [sections, setSections] = useState([]);
   const [currentSectionIndex, setCurrentSectionIndex] = useState(0);
@@ -46,6 +43,7 @@ const PracticeMode = () => {
   const questionStartRef = useRef(null);
   const lastQuestionIndexRef = useRef(null);
   const questionCardRef = useRef(null);
+  const submittingRef = useRef(false);
   const [palettePage, setPalettePage] = useState(0);
   const PALETTE_PAGE_SIZE = 30;
 
@@ -76,60 +74,31 @@ const PracticeMode = () => {
     'You have an ongoing practice test. Your progress will be saved, but are you sure you want to leave?'
   );
 
-  // Practice mode: use ALL available questions, group into a single section
-  const buildSectionedQuestions = useCallback(
-    (allQuestions) => {
-      if (!examPattern) return { selectedQuestions: [], sectionMeta: [] };
-
-      // Use ALL questions - no minimum requirement for practice
-      const selectedQuestions = [...allQuestions];
-      const sectionMeta = [
-        {
-          name: examPattern.sections?.[0]?.name || 'Practice',
-          totalQuestions: selectedQuestions.length,
-          marksPerQuestion: examPattern.sections?.[0]?.marksPerQuestion ?? 2,
-          negativeMarking: examPattern.sections?.[0]?.negativeMarking ?? -0.66,
-          startIndex: 0,
-          endIndex: selectedQuestions.length - 1,
-        },
-      ];
-
-      return { selectedQuestions, sectionMeta };
-    },
-    [examPattern]
-  );
-
   const fetchQuestions = useCallback(async () => {
     try {
       setLoading(true);
-      const q = query(collection(db, 'questions'), where('examType', '==', examType));
-      const snapshot = await getDocs(q);
+      const attempt = await startServerAttempt({
+        mode: 'practice',
+        examType,
+      });
 
-      let allQuestions = snapshot.docs.map((doc) => ({
-        id: doc.id,
-        ...doc.data(),
-      }));
+      const serverQuestions = attempt.questions || [];
+      const sectionMeta = attempt.sections || [];
 
-      allQuestions = shuffleArray(allQuestions);
-
-      const { selectedQuestions, sectionMeta } = buildSectionedQuestions(allQuestions);
-
-      if (selectedQuestions.length === 0) {
+      if (serverQuestions.length === 0) {
         toast.error(messages.NO_PRACTICE_QUESTIONS);
         navigate('/test-selection');
         return;
       }
 
+      setAttemptId(attempt.attemptId);
       setSections(sectionMeta);
-
-      // Randomize options for each question
-      const randomizedQuestions = randomizeTest(selectedQuestions, currentUser?.uid);
-      setQuestions(randomizedQuestions);
+      setQuestions(serverQuestions);
 
       setCurrentSectionIndex(0);
       setCurrentQuestionIndex(sectionMeta[0]?.startIndex || 0);
 
-      const initialResponses = randomizedQuestions.map((question) => ({
+      const initialResponses = serverQuestions.map((question) => ({
         questionId: question.id,
         selectedAnswer: null,
         markedForReview: false,
@@ -142,13 +111,14 @@ const PracticeMode = () => {
       setResponses(initialResponses);
       setLoading(false);
     } catch (error) {
-      logger.error('Error fetching questions:', error);
-      toast.error(messages.TEST_LOAD_FAILED);
+      logger.error('Error starting practice attempt:', error);
+      toast.error(error?.message || messages.TEST_LOAD_FAILED);
       navigate('/test-selection');
     }
-  }, [buildSectionedQuestions, currentUser, examType, navigate]);
+  }, [examType, navigate]);
 
   const restoreSession = useCallback((session) => {
+    setAttemptId(session.attemptId || null);
     setQuestions(session.questions || []);
     setSections(session.sections || []);
     setResponses(session.responses || []);
@@ -188,44 +158,45 @@ const PracticeMode = () => {
   }, []);
 
   const submitTest = useCallback(async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     try {
       recordTimeSpent();
 
-      const scoreData = calculateScore(responses, questions);
-      const testData = {
-        userId: currentUser.uid,
-        examType,
-        testMode: 'practice',
-        questions: questions.map((q) => q.id),
-        responses,
-        startTime: new Date().toISOString(),
-        endTime: new Date().toISOString(),
-        timeTaken: responses.reduce((sum, r) => sum + (r.timeTaken || 0), 0),
-        score: scoreData.totalMarks,
-        accuracy: scoreData.accuracy,
-        correct: scoreData.correct,
-        incorrect: scoreData.incorrect,
-        skipped: scoreData.skipped,
-        completed: true,
-      };
-
-      const docRef = await addDoc(collection(db, 'tests'), testData);
+      const {
+        testId,
+        questions: gradedQuestions,
+        responses: gradedResponses,
+        cohortKey,
+      } = await submitServerAttempt({
+        attemptId,
+        responses: responses.map((r) => ({
+          questionId: r.questionId,
+          selectedAnswer: r.selectedAnswer ?? null,
+          markedForReview: Boolean(r.markedForReview),
+          visited: Boolean(r.visited),
+          locked: Boolean(r.locked),
+          timeTaken: Number(r.timeTaken || 0),
+        })),
+      });
       clearSession();
 
-      navigate('/test/result', {
+      navigate(`/test/result/${testId}`, {
         state: {
-          testId: docRef.id,
-          questions,
-          responses,
+          testId,
+          questions: gradedQuestions,
+          responses: gradedResponses,
           examType,
           testMode: 'practice',
+          cohortKey,
         },
       });
     } catch (error) {
+      submittingRef.current = false;
       logger.error('Error submitting test:', error);
-      toast.error(messages.TEST_SUBMIT_FAILED);
+      toast.error(error?.message || messages.TEST_SUBMIT_FAILED);
     }
-  }, [clearSession, currentUser, examType, navigate, questions, recordTimeSpent, responses]);
+  }, [attemptId, clearSession, examType, navigate, recordTimeSpent, responses]);
 
   useEffect(() => {
     if (!examType || !examPattern) {
@@ -234,7 +205,9 @@ const PracticeMode = () => {
       return;
     }
 
-    const saved = loadSavedSession((s) => s.examType === examType && s.questions?.length);
+    const saved = loadSavedSession(
+      (s) => s.examType === examType && s.questions?.length && Boolean(s.attemptId)
+    );
     if (saved) {
       if (location.state?.resume) {
         restoreSession(saved);
@@ -264,6 +237,7 @@ const PracticeMode = () => {
   useEffect(() => {
     if (loading || showInstructions || questions.length === 0) return;
     saveSession({
+      attemptId,
       examType,
       questions,
       sections,
@@ -275,6 +249,7 @@ const PracticeMode = () => {
     saveSession,
     loading,
     showInstructions,
+    attemptId,
     examType,
     questions,
     sections,

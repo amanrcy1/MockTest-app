@@ -1,16 +1,15 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { collection, getDoc, getDocs, query, where, doc } from 'firebase/firestore';
-import { addWeeks, endOfWeek, getISOWeek, getISOWeekYear, startOfWeek } from 'date-fns';
+import { addWeeks, endOfWeek, startOfWeek } from 'date-fns';
 import { motion } from 'framer-motion';
-import { db } from '../../config/firebase';
 import { EXAM_PATTERNS } from '../../utils/examPatterns';
 import { TopNav, BottomNav } from '../../components';
 import { LeaderboardSkeleton } from '../../components/ui/LoadingSkeleton';
 import { getSafePhotoURL } from '../../utils/avatarUtils';
+import { fetchServerLeaderboard } from '../../shared/lib/attemptApi';
 
-// Cache for leaderboard data (keyed by examType_weekOffset)
+// Cache for leaderboard data (keyed by examType_sectionId_weekOffset)
 const leaderboardCache = new Map();
 const CACHE_TTL = 5 * 60 * 1000;
 const getRefreshEpoch = () =>
@@ -23,8 +22,9 @@ const formatAccuracy = (value) => `${Math.round(Number(value || 0))}%`;
 
 const Leaderboard = () => {
   const navigate = useNavigate();
-  const { currentUser, userDetails } = useAuth();
+  const { currentUser } = useAuth();
   const [examType, setExamType] = useState('CDS');
+  const [sectionId, setSectionId] = useState('');
   const [weekOffset, setWeekOffset] = useState(0);
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -40,15 +40,23 @@ const Leaderboard = () => {
     return { start, end };
   }, [weekOffset]);
 
-  const handleExamChange = useCallback((e) => setExamType(e.target.value), []);
+  const handleExamChange = useCallback((e) => {
+    setExamType(e.target.value);
+    setSectionId('');
+  }, []);
+  const handleSectionChange = useCallback((e) => setSectionId(e.target.value), []);
   const handleWeekChange = useCallback((e) => setWeekOffset(Number(e.target.value)), []);
   const handleBack = useCallback(() => navigate('/dashboard'), [navigate]);
 
+  const multiPaperSections = EXAM_PATTERNS[examType]?.multiPaper
+    ? EXAM_PATTERNS[examType]?.sections || []
+    : [];
+
   useEffect(() => {
     const fetchLeaderboard = async () => {
-      if (fetchingRef.current) return;
+      if (fetchingRef.current || !currentUser) return;
 
-      const cacheKey = `${examType}_${weekOffset}`;
+      const cacheKey = `${examType}_${sectionId || 'full'}_${weekOffset}`;
       const cached = leaderboardCache.get(cacheKey);
       const now = Date.now();
       const refreshEpoch = getRefreshEpoch();
@@ -56,22 +64,8 @@ const Leaderboard = () => {
       // Use cache if valid
       if (cached && cached.refreshEpoch === refreshEpoch && now - cached.timestamp < CACHE_TTL) {
         setEntries(cached.entries);
-        if (currentUser) {
-          const index = cached.allSorted.findIndex((e) => e.userId === currentUser.uid);
-          setMyRank(index >= 0 ? index + 1 : null);
-          if (index >= 100) {
-            const mine = cached.allSorted[index];
-            setMyOutsideEntry({
-              ...mine,
-              rank: index + 1,
-              name: userDetails?.name || 'You',
-              photoURL: userDetails?.photoURL || null,
-              isDeleted: false,
-            });
-          } else {
-            setMyOutsideEntry(null);
-          }
-        }
+        setMyRank(cached.myRank ?? null);
+        setMyOutsideEntry(cached.myOutsideEntry ?? null);
         setLoading(false);
         return;
       }
@@ -81,145 +75,32 @@ const Leaderboard = () => {
       try {
         setError('');
         setLoading(true);
-        const weekNumber = getISOWeek(weekRange.start);
-        const yearNumber = getISOWeekYear(weekRange.start);
-        const weekDocId = `${examType}_${yearNumber}_W${weekNumber}`;
-        const weekDocRef = doc(db, 'leaderboard', weekDocId);
-
-        // Check if we have a stored leaderboard for past weeks
-        if (weekOffset > 0) {
-          const weekDocSnap = await getDoc(weekDocRef);
-          if (weekDocSnap.exists()) {
-            const storedEntries = weekDocSnap.data()?.entries || [];
-            setEntries(storedEntries);
-
-            // Cache the result
-            leaderboardCache.set(cacheKey, {
-              entries: storedEntries,
-              allSorted: storedEntries,
-              timestamp: now,
-              refreshEpoch,
-            });
-
-            if (currentUser) {
-              const index = storedEntries.findIndex((e) => e.userId === currentUser.uid);
-              setMyRank(index >= 0 ? index + 1 : null);
-              setMyOutsideEntry(null);
-            }
-            return;
-          }
-        }
-
-        const startIso = weekRange.start.toISOString();
-        const endIso = weekRange.end.toISOString();
-
-        let snapshot;
-        try {
-          const q = query(
-            collection(db, 'tests'),
-            where('examType', '==', examType),
-            where('completed', '==', true),
-            where('endTime', '>=', startIso),
-            where('endTime', '<=', endIso)
-          );
-          snapshot = await getDocs(q);
-        } catch {
-          // Index fallback: still functional, but more expensive.
-          const fallbackQ = query(
-            collection(db, 'tests'),
-            where('examType', '==', examType),
-            where('completed', '==', true)
-          );
-          snapshot = await getDocs(fallbackQ);
-        }
-
-        const bestByUser = new Map();
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data();
-          const endTime = data.endTime ? new Date(data.endTime) : null;
-          if (!endTime || endTime < weekRange.start || endTime > weekRange.end) return;
-          if (data.score == null) return;
-
-          const scoreData = {
-            totalMarks: data.score,
-            accuracy: data.accuracy ?? '0',
-          };
-          const timeTaken = data.timeTaken ?? null;
-          const existing = bestByUser.get(data.userId);
-
-          if (
-            !existing ||
-            scoreData.totalMarks > existing.score ||
-            (scoreData.totalMarks === existing.score &&
-              timeTaken !== null &&
-              existing.timeTaken !== null &&
-              timeTaken < existing.timeTaken)
-          ) {
-            bestByUser.set(data.userId, {
-              userId: data.userId,
-              score: scoreData.totalMarks,
-              accuracy: scoreData.accuracy,
-              timeTaken,
-            });
-          }
+        const data = await fetchServerLeaderboard({
+          examType,
+          sectionId: sectionId || null,
+          weekOffset,
         });
 
-        const sorted = Array.from(bestByUser.values()).sort((a, b) => {
-          if (b.score !== a.score) return b.score - a.score;
-          if (a.timeTaken === null || b.timeTaken === null) return 0;
-          return a.timeTaken - b.timeTaken;
-        });
+        const nextEntries = data.entries || [];
+        const nextMyRank = data.myRank ?? null;
+        const nextMyOutsideEntry = data.myOutsideEntry ?? null;
 
-        const topEntries = sorted.slice(0, 100);
-        const userDocs = await Promise.all(
-          topEntries.map((entry) => getDoc(doc(db, 'users', entry.userId)))
-        );
+        setEntries(nextEntries);
+        setMyRank(nextMyRank);
+        setMyOutsideEntry(nextMyOutsideEntry);
 
-        const enriched = topEntries.map((entry, index) => {
-          const userDoc = userDocs[index];
-          const userData = userDoc.exists() ? userDoc.data() : {};
-          return {
-            ...entry,
-            name: userData.name || (userDoc.exists() ? 'User' : '[Deleted User]'),
-            photoURL: userData.photoURL || null,
-            rank: index + 1,
-            isDeleted: !userDoc.exists(),
-          };
-        });
-
-        setEntries(enriched);
-
-        // Cache the result
         leaderboardCache.set(cacheKey, {
-          entries: enriched,
-          allSorted: sorted,
+          entries: nextEntries,
+          myRank: nextMyRank,
+          myOutsideEntry: nextMyOutsideEntry,
           timestamp: now,
           refreshEpoch,
         });
-
-        if (currentUser) {
-          const index = sorted.findIndex((entry) => entry.userId === currentUser.uid);
-          setMyRank(index >= 0 ? index + 1 : null);
-          if (index >= 100) {
-            const mine = sorted[index];
-            setMyOutsideEntry({
-              ...mine,
-              rank: index + 1,
-              name: userDetails?.name || 'You',
-              photoURL: userDetails?.photoURL || null,
-              isDeleted: false,
-            });
-          } else {
-            setMyOutsideEntry(null);
-          }
-        }
-
-        // Snapshot writes are server/admin responsibility only.
       } catch (err) {
         setEntries([]);
         setMyRank(null);
         setMyOutsideEntry(null);
-        if (err?.code === 'permission-denied') {
+        if (err?.code === 'permission-denied' || err?.status === 403) {
           setError('Leaderboard is temporarily unavailable due to access rules.');
         } else {
           setError('Failed to load leaderboard. Please try again.');
@@ -231,15 +112,7 @@ const Leaderboard = () => {
     };
 
     fetchLeaderboard();
-  }, [
-    currentUser,
-    examType,
-    userDetails?.name,
-    userDetails?.photoURL,
-    weekOffset,
-    weekRange.end,
-    weekRange.start,
-  ]);
+  }, [currentUser, examType, sectionId, weekOffset]);
 
   return (
     <div className="min-h-screen mesh-gradient pb-20 md:pb-0">
@@ -282,6 +155,21 @@ const Leaderboard = () => {
                   </option>
                 ))}
               </select>
+              {multiPaperSections.length > 0 && (
+                <select
+                  value={sectionId}
+                  onChange={handleSectionChange}
+                  aria-label="Cohort filter"
+                  className="px-4 py-2.5 min-h-11 bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white transition-all"
+                >
+                  <option value="">Full Exam</option>
+                  {multiPaperSections.map((sec) => (
+                    <option key={sec.id} value={sec.id}>
+                      {sec.shortName ? `${sec.shortName}: ${sec.name}` : sec.name}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
 

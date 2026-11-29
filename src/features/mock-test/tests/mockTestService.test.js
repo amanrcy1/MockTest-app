@@ -1,121 +1,83 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { addDoc, getDoc, getDocs } from 'firebase/firestore';
 import {
-  fetchExamPercentile,
   fetchTestResultById,
+  startMockTestAttempt,
   submitMockTestAttempt,
 } from '../services/mockTestService';
-import { testSubmitLimiter } from '../../../utils/securityUtils';
+import * as attemptApi from '../../../shared/lib/attemptApi';
+
+vi.mock('../../../shared/lib/attemptApi');
 
 describe('mockTestService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    testSubmitLimiter.reset('user-1');
   });
 
-  it('submits a valid mock test attempt and computes score', async () => {
-    addDoc.mockResolvedValue({ id: 'test-abc' });
+  it('starts a mock attempt via the authenticated attempt API', async () => {
+    attemptApi.startServerAttempt.mockResolvedValue({
+      attemptId: 'att-1',
+      questions: [{ id: 'q1' }],
+    });
 
-    const result = await submitMockTestAttempt({
-      userId: 'user-1',
+    const res = await startMockTestAttempt({ examType: 'CDS' });
+    expect(res.attemptId).toBe('att-1');
+    expect(attemptApi.startServerAttempt).toHaveBeenCalledWith({
+      mode: 'mock',
       examType: 'CDS',
-      questions: [
-        { id: 'q1', correctAnswer: 'A' },
-        { id: 'q2', correctAnswer: 'B' },
-      ],
+      singlePaper: false,
+      sectionId: null,
+      sectionName: null,
+    });
+  });
+
+  it('submits only attemptId and sanitized response fields (never browser score or userId)', async () => {
+    attemptApi.submitServerAttempt.mockResolvedValue({ testId: 'att-1' });
+
+    await submitMockTestAttempt({
+      attemptId: 'att-1',
       responses: [
-        { selectedAnswer: 'A', marksPerQuestion: 1, negativeMarking: -0.33 },
-        { selectedAnswer: 'C', marksPerQuestion: 1, negativeMarking: -0.33 },
+        {
+          questionId: 'q1',
+          selectedAnswer: 'A',
+          markedForReview: false,
+          visited: true,
+          locked: false,
+          timeTaken: 12,
+          marksPerQuestion: 999,
+        },
       ],
-      totalDurationSeconds: 3600,
-      timeRemaining: 3000,
     });
 
-    expect(result.testId).toBe('test-abc');
-    expect(result.scoreData.correct).toBe(1);
-    expect(result.scoreData.incorrect).toBe(1);
-    expect(addDoc).toHaveBeenCalledTimes(1);
+    expect(attemptApi.submitServerAttempt).toHaveBeenCalledWith({
+      attemptId: 'att-1',
+      responses: [
+        {
+          questionId: 'q1',
+          selectedAnswer: 'A',
+          markedForReview: false,
+          visited: true,
+          locked: false,
+          timeTaken: 12,
+        },
+      ],
+    });
   });
 
-  it('rejects unauthenticated or mismatched test submissions', async () => {
-    await expect(
-      submitMockTestAttempt({
-        userId: null,
-        examType: 'CDS',
-        questions: [{ id: 'q1' }],
-        responses: [{ selectedAnswer: 'A' }],
-        totalDurationSeconds: 60,
-        timeRemaining: 30,
-      })
-    ).rejects.toThrow('authenticated');
-
-    await expect(
-      submitMockTestAttempt({
-        userId: 'user-1',
-        examType: 'CDS',
-        questions: [{ id: 'q1' }, { id: 'q2' }],
-        responses: [{ selectedAnswer: 'A' }],
-        totalDurationSeconds: 60,
-        timeRemaining: 30,
-      })
-    ).rejects.toThrow('does not match');
+  it('rejects submissions without attemptId or responses', async () => {
+    await expect(submitMockTestAttempt({ attemptId: null, responses: [{}] })).rejects.toThrow(
+      'Attempt ID'
+    );
+    await expect(submitMockTestAttempt({ attemptId: 'att-1', responses: [] })).rejects.toThrow(
+      'without responses'
+    );
   });
 
-  it('blocks non-owner non-admin users from loading another user test result by ID', async () => {
-    getDoc.mockResolvedValue({
-      exists: () => true,
-      data: () => ({
-        userId: 'owner-user',
-        examType: 'CDS',
-        questions: ['q1'],
-        responses: [{ selectedAnswer: 'A' }],
-      }),
+  it('loads result by ID through server endpoint', async () => {
+    attemptApi.fetchServerAttemptResult.mockResolvedValue({ testId: 't1', questions: [] });
+    const res = await fetchTestResultById('t1');
+    expect(res.testId).toBe('t1');
+    expect(attemptApi.fetchServerAttemptResult).toHaveBeenCalledWith('t1', {
+      includePercentile: true,
     });
-
-    await expect(
-      fetchTestResultById('test-1', { currentUserId: 'other-user', isAdmin: false })
-    ).rejects.toMatchObject({ code: 'permission-denied' });
-  });
-
-  it('allows admins to load another user test result by ID', async () => {
-    getDoc.mockResolvedValue({
-      exists: () => true,
-      data: () => ({
-        userId: 'owner-user',
-        examType: 'CDS',
-        testMode: 'mock',
-        questions: ['q1'],
-        responses: [{ selectedAnswer: 'A' }],
-      }),
-    });
-    getDocs.mockResolvedValue({
-      docs: [],
-      forEach: (cb) =>
-        cb({
-          id: 'q1',
-          data: () => ({ questionText: 'Test Q', correctAnswer: 'A' }),
-        }),
-    });
-
-    const result = await fetchTestResultById('test-1', {
-      currentUserId: 'admin-user',
-      isAdmin: true,
-    });
-    expect(result.questions).toHaveLength(1);
-    expect(result.userId).toBe('owner-user');
-  });
-
-  it('calculates exam percentile from stored numeric scores rather than re-scoring other users responses', async () => {
-    getDocs.mockResolvedValue({
-      forEach: (cb) => {
-        cb({ data: () => ({ score: 10, responses: [] }) });
-        cb({ data: () => ({ score: 20, responses: [] }) });
-        cb({ data: () => ({ score: 40, responses: [] }) });
-        cb({ data: () => ({ score: null }) });
-      },
-    });
-
-    const percentile = await fetchExamPercentile({ examType: 'CDS', myScore: 30 });
-    expect(percentile).toBe('66.67');
   });
 });

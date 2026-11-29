@@ -70,7 +70,39 @@ export default [
     },
   },
   {
-    ignores: ['dist/**', 'build/**', 'coverage/**', 'node_modules/**', 'api/**'],
+    files: ['api/**/*.js'],
+    ignores: ['api/__tests__/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      globals: {
+        ...globals.node,
+        ...globals.es2021,
+      },
+    },
+    rules: {
+      'no-console': 'off',
+      'no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }],
+    },
+  },
+  {
+    files: ['api/__tests__/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      globals: {
+        ...globals.node,
+        ...globals.es2021,
+        ...globals.jest,
+      },
+    },
+    rules: {
+      'no-console': 'off',
+      'no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }],
+    },
+  },
+  {
+    ignores: ['dist/**', 'build/**', 'coverage/**', 'node_modules/**'],
   },
   // React Three Fiber files use Three.js JSX elements with custom properties
   // (args, transparent, roughness, etc.) that react/no-unknown-property doesn't recognize

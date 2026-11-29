@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { collection, doc, getDoc, getDocs, orderBy, query, where } from 'firebase/firestore';
+import { collection, getDocs, orderBy, query, where } from 'firebase/firestore';
 import toast, { messages } from '../../utils/toast';
 import { motion } from 'framer-motion';
 import { db } from '../../config/firebase';
@@ -8,7 +8,6 @@ import { useAuth } from '../../context/AuthContext';
 import { BottomNav } from '../../components';
 import { TopNav } from '../../components';
 import { TestHistorySkeleton } from '../../components/ui/LoadingSkeleton';
-import logger from '../../utils/logger';
 
 const TestHistory = () => {
   const navigate = useNavigate();
@@ -49,29 +48,8 @@ const TestHistory = () => {
       return;
     }
 
-    try {
-      setLoadingTestId(test.id);
-      const questionDocs = await Promise.all(
-        test.questions.map((questionId) => getDoc(doc(db, 'questions', questionId)))
-      );
-      const questions = questionDocs
-        .filter((docSnap) => docSnap.exists())
-        .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
-
-      navigate('/test/result', {
-        state: {
-          questions,
-          responses: test.responses || [],
-          examType: test.examType,
-          testMode: test.testMode || 'mock',
-        },
-      });
-    } catch (error) {
-      logger.error('Error loading test result:', error);
-      toast.error(messages.TEST_RESULT_LOAD_FAILED);
-    } finally {
-      setLoadingTestId(null);
-    }
+    setLoadingTestId(test.id);
+    navigate(`/test/result/${test.id}`);
   };
 
   return (

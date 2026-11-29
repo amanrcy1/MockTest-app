@@ -7,7 +7,6 @@ import logger from '../../../utils/logger';
 import ReactMarkdown from 'react-markdown';
 import {
   explainQuestionWithAi,
-  fetchExamPercentile,
   fetchTestResultById,
 } from '../services/mockTestService';
 import {
@@ -21,8 +20,11 @@ const TestResult = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { testId: urlTestId } = useParams();
-  const { currentUser, userDetails } = useAuth() || {};
+  const { currentUser, loading: authLoading } = useAuth() || {};
   const solutionsRef = useRef(null);
+
+  const stateTestId = location.state?.testId || null;
+  const effectiveTestId = urlTestId || stateTestId;
 
   const [testData, setTestData] = useState({
     questions: location.state?.questions || null,
@@ -60,44 +62,44 @@ const TestResult = () => {
     }
   };
 
-  const calculatePercentile = useCallback(async () => {
-    if (!examType || !questions?.length || !responses?.length) {
+  const loadPercentileFromServer = useCallback(async () => {
+    if (!effectiveTestId || authLoading || !currentUser) {
       setLoading(false);
       return;
     }
     try {
-      const myScore = calculateScore(responses, questions).totalMarks;
-      const computedPercentile = await fetchExamPercentile({ examType, myScore });
-      setPercentile(computedPercentile);
-      setLoading(false);
+      const result = await fetchTestResultById(effectiveTestId, { includePercentile: true });
+      setPercentile(result?.percentileInfo?.percentile ?? null);
     } catch (error) {
-      logger.error('Error calculating percentile:', error);
+      logger.error('Error loading percentile:', error);
+    } finally {
       setLoading(false);
     }
-  }, [examType, questions, responses]);
+  }, [effectiveTestId, authLoading, currentUser]);
 
   useEffect(() => {
-    // If we have data from location state, just calculate percentile
     if (questions && responses) {
-      calculatePercentile();
+      loadPercentileFromServer();
       return;
     }
 
-    // If we have a testId in URL, fetch from Firestore via feature service
     if (urlTestId) {
+      if (authLoading) return;
+      if (!currentUser) {
+        navigate('/login');
+        return;
+      }
+
       const fetchTestData = async () => {
         setFetchingTest(true);
         try {
-          const result = await fetchTestResultById(urlTestId, {
-            currentUserId: currentUser?.uid || null,
-            isAdmin: Boolean(userDetails?.isAdmin),
-          });
+          const result = await fetchTestResultById(urlTestId, { includePercentile: true });
           if (!result) {
             toast.error('Test result not found.');
             navigate('/dashboard');
             return;
           }
-          if (result.questions.length === 0) {
+          if (!result.questions?.length) {
             toast.error('No questions found for this test.');
             navigate('/dashboard');
             return;
@@ -109,6 +111,8 @@ const TestResult = () => {
             examType: result.examType,
             testMode: result.testMode,
           });
+          setPercentile(result?.percentileInfo?.percentile ?? null);
+          setLoading(false);
         } catch (error) {
           logger.error('Error fetching test result:', error);
           toast.error(
@@ -125,17 +129,9 @@ const TestResult = () => {
       return;
     }
 
-    // No data and no testId
     toast.error(messages.NO_TEST_DATA);
     navigate('/dashboard');
-  }, [urlTestId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Calculate percentile once we have data
-  useEffect(() => {
-    if (questions && responses && !fetchingTest) {
-      calculatePercentile();
-    }
-  }, [questions, responses, fetchingTest, calculatePercentile]);
+  }, [urlTestId, authLoading, currentUser, questions, responses, loadPercentileFromServer, navigate]);
 
   const handleGetAiExplanation = async (index, question, response) => {
     if (aiExplanations[index] || loadingAi[index]) return;
@@ -384,8 +380,7 @@ const TestResult = () => {
                 </div>
                 <div className="bg-white/10 rounded-xl p-3 text-center">
                   <div className="text-2xl font-bold">
-                    {loading ? '...' : percentile}
-                    {!loading && '%'}
+                    {loading ? '...' : percentile !== null ? `${percentile}%` : 'N/A'}
                   </div>
                   <div className="text-xs opacity-80">Percentile</div>
                 </div>

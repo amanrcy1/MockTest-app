@@ -8,26 +8,19 @@ import {
   formatTime,
   getQuestionStatus,
   getStatusColor,
-  shuffleArray,
 } from '../../../utils/testUtils';
 import {
   useKeyboardShortcuts,
   useNavigationBlock,
   useAntiCheat,
-  randomizeTest,
   useTestSession,
   useBookmarks,
   useErrorReport,
 } from '../../../hooks';
 import { ViolationModal, PageSpinner, ResumePrompt, ReportModal, Timer } from '../../../components';
 import logger from '../../../utils/logger';
-import { fetchMockTestQuestions, submitMockTestAttempt } from '../services/mockTestService';
-import {
-  buildInitialResponses,
-  buildSectionedQuestions,
-  getActiveTotalDurationSeconds,
-  getRequiredQuestionCount,
-} from '../utils/sectionBuilder';
+import { startMockTestAttempt, submitMockTestAttempt } from '../services/mockTestService';
+import { buildInitialResponses } from '../utils/sectionBuilder';
 
 const MockTest = () => {
   const navigate = useNavigate();
@@ -39,6 +32,8 @@ const MockTest = () => {
   const sectionName = location.state?.sectionName;
 
   const [loading, setLoading] = useState(true);
+  const [attemptId, setAttemptId] = useState(null);
+  const [expiresAt, setExpiresAt] = useState(null);
   const [questions, setQuestions] = useState([]);
   const [sections, setSections] = useState([]);
   const [currentSectionIndex, setCurrentSectionIndex] = useState(0);
@@ -160,69 +155,65 @@ const MockTest = () => {
     try {
       setLoading(true);
 
-      const fetchedQuestions = await fetchMockTestQuestions({
+      const attempt = await startMockTestAttempt({
         examType,
         singlePaper,
+        sectionId,
         sectionName,
       });
 
-      const allQuestions = shuffleArray(fetchedQuestions);
-      const { selectedQuestions, sectionMeta } = buildSectionedQuestions(
-        allQuestions,
-        examPattern,
-        { singlePaper, sectionId }
-      );
+      const sectionMeta = attempt.sections || [];
+      const serverQuestions = attempt.questions || [];
 
-      if (selectedQuestions.length === 0) {
-        const totalRequired = getRequiredQuestionCount(examPattern, singlePaper, sectionId);
-        toast.error(messages.INSUFFICIENT_QUESTIONS(totalRequired, allQuestions.length));
+      if (serverQuestions.length === 0) {
+        toast.error(messages.TEST_LOAD_FAILED);
         navigate(singlePaper ? '/test/paper-selection' : '/test-selection', {
           state: singlePaper ? { examType } : undefined,
         });
         return;
       }
 
+      setAttemptId(attempt.attemptId);
+      setExpiresAt(attempt.expiresAt || null);
       setSections(sectionMeta);
-
-      // Randomize options for each question (anti-cheat measure)
-      const randomizedQuestions = randomizeTest(selectedQuestions, currentUser?.uid);
-      setQuestions(randomizedQuestions);
+      setQuestions(serverQuestions);
 
       setCurrentSectionIndex(0);
       setCurrentQuestionIndex(sectionMeta[0]?.startIndex || 0);
+      setResponses(buildInitialResponses(serverQuestions, sectionMeta));
 
-      setResponses(buildInitialResponses(randomizedQuestions, sectionMeta));
-
-      // For single paper, use only that section's duration
-      const totalTime = sectionMeta.reduce((sum, section) => sum + section.duration * 60, 0);
+      const totalTime =
+        attempt.durationSeconds ?? sectionMeta.reduce((sum, section) => sum + section.duration * 60, 0);
       setTimeRemaining(totalTime);
       setSectionTimeRemaining(sectionMeta[0]?.duration * 60 || 0);
 
       setLoading(false);
     } catch (error) {
-      logger.error('Error fetching questions:', error);
-      toast.error(messages.TEST_LOAD_FAILED);
+      logger.error('Error starting mock test attempt:', error);
+      toast.error(error?.message || messages.TEST_LOAD_FAILED);
       navigate(singlePaper ? '/test/paper-selection' : '/test-selection', {
         state: singlePaper ? { examType } : undefined,
       });
     }
-  }, [
-    currentUser,
-    examPattern,
-    examType,
-    navigate,
-    singlePaper,
-    sectionId,
-    sectionName,
-  ]);
+  }, [examType, navigate, singlePaper, sectionId, sectionName]);
 
   const restoreSession = useCallback((session) => {
+    setAttemptId(session.attemptId || null);
+    setExpiresAt(session.expiresAt || null);
     setQuestions(session.questions || []);
     setSections(session.sections || []);
     setResponses(session.responses || []);
     setCurrentSectionIndex(session.currentSectionIndex || 0);
     setCurrentQuestionIndex(session.currentQuestionIndex || 0);
-    setTimeRemaining(session.timeRemaining || 0);
+    if (session.expiresAt) {
+      const serverRemaining = Math.max(
+        0,
+        Math.floor((new Date(session.expiresAt).getTime() - Date.now()) / 1000)
+      );
+      setTimeRemaining(serverRemaining);
+    } else {
+      setTimeRemaining(session.timeRemaining || 0);
+    }
     setSectionTimeRemaining(session.sectionTimeRemaining || 0);
     setShowInstructions(false);
     setLoading(false);
@@ -269,21 +260,15 @@ const MockTest = () => {
         saveTimeoutRef.current = null;
       }
 
-      const totalDurationSeconds = getActiveTotalDurationSeconds(examPattern, {
-        singlePaper,
-        sectionId,
-      });
-
-      const { testId, scoreData } = await submitMockTestAttempt({
-        userId: currentUser?.uid,
-        examType,
-        singlePaper,
-        sectionId,
-        sectionName,
-        questions,
+      const {
+        testId,
+        scoreData,
+        questions: gradedQuestions,
+        responses: gradedResponses,
+        cohortKey,
+      } = await submitMockTestAttempt({
+        attemptId,
         responses,
-        totalDurationSeconds,
-        timeRemaining,
       });
 
       clearSession();
@@ -307,13 +292,14 @@ const MockTest = () => {
           },
         });
       } else {
-        navigate('/test/result', {
+        navigate(`/test/result/${testId}`, {
           state: {
             testId,
-            questions,
-            responses,
+            questions: gradedQuestions,
+            responses: gradedResponses,
             examType,
             testMode: 'mock',
+            cohortKey,
           },
         });
       }
@@ -321,22 +307,18 @@ const MockTest = () => {
       submittingRef.current = false;
       setSubmitting(false);
       logger.error('Error submitting test:', error);
-      toast.error(messages.TEST_SUBMIT_FAILED);
+      toast.error(error?.message || messages.TEST_SUBMIT_FAILED);
     }
   }, [
+    attemptId,
     clearSession,
-    currentUser,
-    examPattern,
     examType,
     exitFullscreen,
     navigate,
-    questions,
     recordTimeSpent,
     responses,
     singlePaper,
     sectionId,
-    sectionName,
-    timeRemaining,
   ]);
 
   // Keep submitTestRef updated
@@ -356,7 +338,9 @@ const MockTest = () => {
       return;
     }
 
-    const saved = loadSavedSession((s) => s.examType === examType && s.questions?.length);
+    const saved = loadSavedSession(
+      (s) => s.examType === examType && s.questions?.length && Boolean(s.attemptId)
+    );
     if (saved) {
       if (location.state?.resume) {
         restoreSession(saved);
@@ -394,6 +378,8 @@ const MockTest = () => {
     // Debounce the save by 2 seconds (useTestSession also throttles to 5s)
     saveTimeoutRef.current = setTimeout(() => {
       saveSession({
+        attemptId,
+        expiresAt,
         examType,
         questions,
         sections,
@@ -412,6 +398,8 @@ const MockTest = () => {
     saveSession,
     loading,
     showInstructions,
+    attemptId,
+    expiresAt,
     examType,
     questions,
     sections,

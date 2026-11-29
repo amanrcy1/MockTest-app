@@ -35,7 +35,7 @@ function isSameOrigin(req, origin) {
  * Permits missing Origin headers, same-origin requests matching the host,
  * and origins listed in ALLOWED_ORIGINS.
  */
-export function applyCors(req, res) {
+export function applyCors(req, res, { methods = 'POST, OPTIONS' } = {}) {
   const origin = req.headers.origin || '';
   const allowedOrigins = getAllowedOrigins();
   const originAllowed = !origin || isSameOrigin(req, origin) || allowedOrigins.includes(origin);
@@ -44,7 +44,7 @@ export function applyCors(req, res) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', methods);
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   return originAllowed;

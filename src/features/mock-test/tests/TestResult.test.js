@@ -1,11 +1,20 @@
 import { vi } from 'vitest';
 import { render, waitFor } from '@testing-library/react';
 import TestResultPage from '../pages/TestResultPage';
-import { getDocs } from 'firebase/firestore';
 import { __mockNavigate as mockNavigate, __mockLocation } from 'react-router-dom';
+import * as mockTestService from '../services/mockTestService';
 
 vi.mock('../../../context/AuthContext', () => ({
-  useAuth: () => ({ currentUser: { uid: 'user1' }, userDetails: { isAdmin: false } }),
+  useAuth: () => ({
+    currentUser: { uid: 'user1' },
+    userDetails: { isAdmin: false },
+    loading: false,
+  }),
+}));
+
+vi.mock('../services/mockTestService', () => ({
+  fetchTestResultById: vi.fn(),
+  explainQuestionWithAi: vi.fn(),
 }));
 
 const mockQuestions = [
@@ -35,12 +44,15 @@ describe('TestResult Page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     __mockLocation.state = {
+      testId: 'test-1',
       questions: mockQuestions,
       responses: mockResponses,
       examType: 'CDS',
       testMode: 'mock',
     };
-    getDocs.mockResolvedValue({ docs: [], forEach: vi.fn() });
+    mockTestService.fetchTestResultById.mockResolvedValue({
+      percentileInfo: { percentile: '75.00', cohortSize: 4 },
+    });
   });
 
   it('should render results page', async () => {
@@ -57,9 +69,13 @@ describe('TestResult Page', () => {
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/dashboard'));
   });
 
-  it('should calculate percentile from firestore', async () => {
+  it('should load percentile from trusted server endpoint when testId is present', async () => {
     render(<TestResultPage />);
-    await waitFor(() => expect(getDocs).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mockTestService.fetchTestResultById).toHaveBeenCalledWith('test-1', {
+        includePercentile: true,
+      })
+    );
   });
 
   it('should show subject performance', async () => {

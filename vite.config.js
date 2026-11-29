@@ -319,6 +319,7 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: './src/setupTests.js',
     css: false,
+    exclude: ['**/node_modules/**', '**/dist/**', 'rules-tests/**'],
   },
   server: {
     port: 3000,

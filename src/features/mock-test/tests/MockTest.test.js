@@ -1,12 +1,13 @@
-import { vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, waitFor } from '@testing-library/react';
 import MockTestPage from '../pages/MockTestPage';
 import { useAuth } from '../../../context/AuthContext';
-import { getDocs } from 'firebase/firestore';
 import { __mockNavigate as mockNavigate, __mockLocation } from 'react-router-dom';
 import * as hooks from '../../../hooks';
+import * as mockTestService from '../services/mockTestService';
 
 vi.mock('../../../context/AuthContext');
+vi.mock('../services/mockTestService');
 
 vi.mock('../../../hooks', () => ({
   useKeyboardShortcuts: vi.fn(),
@@ -19,14 +20,14 @@ vi.mock('../../../hooks', () => ({
     violationCount: 0,
     remainingWarnings: 3,
   })),
-  randomizeTest: vi.fn((questions) => questions),
   useTestSession: vi.fn(() => ({
     saveSession: vi.fn(),
     loadSavedSession: vi.fn().mockReturnValue(null),
     clearSession: vi.fn(),
   })),
   useBookmarks: vi.fn(() => ({
-    bookmarkedIds: new Set(),
+    bookmarkMap: {},
+    loadBookmarks: vi.fn(),
     toggleBookmark: vi.fn(),
   })),
   useErrorReport: vi.fn(() => ({
@@ -50,7 +51,7 @@ vi.mock('../../../shared/config/examPatterns', () => ({
           totalQuestions: 10,
           marksPerQuestion: 1,
           negativeMarking: -0.33,
-          timeLimit: 3600,
+          duration: 60,
         },
       ],
     },
@@ -61,7 +62,12 @@ describe('MockTest Page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useAuth.mockReturnValue({ currentUser: { uid: 'user123' } });
-    getDocs.mockResolvedValue({ docs: [], empty: true, size: 0, forEach: vi.fn() });
+    mockTestService.startMockTestAttempt.mockResolvedValue({
+      attemptId: 'att-1',
+      sections: [],
+      questions: [],
+      durationSeconds: 3600,
+    });
     __mockLocation.state = { examType: 'CDS' };
 
     hooks.useAntiCheat.mockReturnValue({
@@ -90,7 +96,6 @@ describe('MockTest Page', () => {
       closeReport: vi.fn(),
       submitReport: vi.fn(),
     });
-    hooks.randomizeTest.mockImplementation((questions) => questions);
   });
 
   it('should redirect if no examType', async () => {
@@ -99,17 +104,26 @@ describe('MockTest Page', () => {
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/test-selection'));
   });
 
-  it('should redirect if insufficient questions', async () => {
-    getDocs.mockResolvedValue({ docs: [], empty: true, size: 0, forEach: vi.fn() });
+  it('should redirect if server returns no questions', async () => {
+    mockTestService.startMockTestAttempt.mockResolvedValue({
+      attemptId: 'att-empty',
+      sections: [],
+      questions: [],
+      durationSeconds: 0,
+    });
     render(<MockTestPage />);
     await waitFor(() =>
       expect(mockNavigate).toHaveBeenCalledWith('/test-selection', expect.anything())
     );
   });
 
-  it('should fetch questions from firestore', async () => {
+  it('should start attempt via server API service without direct Firestore reads', async () => {
     render(<MockTestPage />);
-    await waitFor(() => expect(getDocs).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mockTestService.startMockTestAttempt).toHaveBeenCalledWith(
+        expect.objectContaining({ examType: 'CDS' })
+      )
+    );
   });
 
   it('should use anti-cheat measures', () => {

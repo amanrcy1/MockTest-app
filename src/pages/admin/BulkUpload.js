@@ -1,13 +1,12 @@
 import { useState } from 'react';
 import { useNavigate, Navigate } from 'react-router-dom';
-import { collection, addDoc } from 'firebase/firestore';
-import { db } from '../../config/firebase';
 import toast, { messages } from '../../utils/toast';
 import Papa from 'papaparse';
 import { sanitizeForStorage } from '../../utils/testUtils';
 import { useAuth } from '../../context/AuthContext';
 import { logAdminAction } from '../../utils/auditLog';
 import logger from '../../utils/logger';
+import { createQuestionWithKey } from '../../services/adminQuestionService';
 
 const BulkUpload = () => {
   const navigate = useNavigate();
@@ -127,10 +126,10 @@ const BulkUpload = () => {
         try {
           // eslint-disable-next-line no-unused-vars
           const { row, valid, ...questionData } = question;
-          await addDoc(collection(db, 'questions'), {
+          await createQuestionWithKey({
             ...questionData,
             createdAt: new Date().toISOString(),
-            createdBy: 'admin',
+            createdBy: userDetails?.userId || 'admin',
             isActive: true,
           });
           successCount++;

@@ -1,12 +1,15 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate, Navigate } from 'react-router-dom';
-import { collection, getDocs, doc, deleteDoc, updateDoc } from 'firebase/firestore';
-import { db } from '../../config/firebase';
 import toast, { messages } from '../../utils/toast';
 import { useAuth } from '../../context/AuthContext';
 import { logAdminAction } from '../../utils/auditLog';
 import logger from '../../utils/logger';
 import { EXAM_PATTERNS, getSubjectsByExam, DIFFICULTY_LEVELS } from '../../utils/examPatterns';
+import {
+  deleteQuestionWithKey,
+  fetchAdminQuestionsWithKeys,
+  updateQuestionWithKey,
+} from '../../services/adminQuestionService';
 
 const ITEMS_PER_PAGE = 20;
 
@@ -41,15 +44,11 @@ const ManageQuestions = () => {
     setCurrentPage(1);
   }, [filters]);
 
-  // Fetch all questions
+  // Fetch all questions with protected keys
   const fetchQuestions = async () => {
     try {
       setLoading(true);
-      const querySnapshot = await getDocs(collection(db, 'questions'));
-      const questionsData = querySnapshot.docs.map((doc) => ({
-        id: doc.id,
-        ...doc.data(),
-      }));
+      const questionsData = await fetchAdminQuestionsWithKeys();
       setQuestions(questionsData);
       setFilteredQuestions(questionsData);
       setLoading(false);
@@ -111,7 +110,7 @@ const ManageQuestions = () => {
   // Delete question
   const handleDelete = async (questionId) => {
     try {
-      await deleteDoc(doc(db, 'questions', questionId));
+      await deleteQuestionWithKey(questionId);
       logAdminAction({
         adminId: userDetails?.userId,
         action: 'deleteQuestion',
@@ -527,7 +526,7 @@ const EditQuestionModal = ({ question, userDetails, onClose, onSave }) => {
         updatedAt: new Date().toISOString(),
       };
 
-      await updateDoc(doc(db, 'questions', question.id), updatedData);
+      await updateQuestionWithKey(question.id, updatedData);
       logAdminAction({
         adminId: userDetails?.userId,
         action: 'updateQuestion',

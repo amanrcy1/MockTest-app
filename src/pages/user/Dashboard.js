@@ -2,8 +2,8 @@ import { useEffect, useState, useRef, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { collection, getDocs, query, where, doc, getDoc } from 'firebase/firestore';
-import { startOfWeek, getISOWeek, getISOWeekYear, formatDistanceToNow } from 'date-fns';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+import { formatDistanceToNow } from 'date-fns';
 import { db } from '../../config/firebase';
 import { ThemeToggle } from '../../components';
 import { BottomNav } from '../../components';
@@ -11,6 +11,7 @@ import { TopNav } from '../../components';
 import { DashboardSkeleton } from '../../components/ui/LoadingSkeleton';
 import logger from '../../utils/logger';
 import { getSafePhotoURL } from '../../utils/avatarUtils';
+import { fetchServerLeaderboard } from '../../shared/lib/attemptApi';
 
 // Cache for dashboard stats (5 minute TTL)
 const statsCache = { data: null, timestamp: 0, userId: null, examType: null };
@@ -388,21 +389,13 @@ const Dashboard = () => {
           }
         }
 
-        // Weekly rank
+        // Weekly rank (server-verified aggregate)
         let weeklyRank = null;
         const targetExam = examTypeForRank || userTests[0]?.examType || null;
         if (targetExam) {
           try {
-            const weekStart = startOfWeek(new Date(), { weekStartsOn: 1 });
-            const weekNumber = getISOWeek(weekStart);
-            const yearNumber = getISOWeekYear(weekStart);
-            const weekDocId = `${targetExam}_${yearNumber}_W${weekNumber}`;
-            const weekDocSnap = await getDoc(doc(db, 'leaderboard', weekDocId));
-            if (weekDocSnap.exists()) {
-              const entries = weekDocSnap.data().entries || [];
-              const rankIndex = entries.findIndex((e) => e.userId === currentUser.uid);
-              weeklyRank = rankIndex >= 0 ? rankIndex + 1 : null;
-            }
+            const lb = await fetchServerLeaderboard({ examType: targetExam, weekOffset: 0 });
+            weeklyRank = lb?.myRank ?? null;
           } catch (rankError) {
             logger.error('Error calculating rank:', rankError);
           }

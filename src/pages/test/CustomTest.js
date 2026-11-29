@@ -1,18 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { addDoc, collection, getDocs, query, where } from 'firebase/firestore';
-import { db } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import {
-  calculateScore,
   formatTime,
   getQuestionStatus,
   getStatusColor,
-  shuffleArray,
 } from '../../utils/testUtils';
 import {
   useAntiCheat,
-  randomizeTest,
   useTestSession,
   useBookmarks,
   useErrorReport,
@@ -21,6 +16,11 @@ import { ViolationModal, PageSpinner, ResumePrompt, ReportModal } from '../../co
 import logger from '../../utils/logger';
 import toast, { messages } from '../../utils/toast';
 import { EXAM_PATTERNS } from '../../utils/examPatterns';
+import {
+  checkPracticeAnswer,
+  startServerAttempt,
+  submitServerAttempt,
+} from '../../shared/lib/attemptApi';
 
 const CustomTest = () => {
   const navigate = useNavigate();
@@ -29,12 +29,15 @@ const CustomTest = () => {
   const { settings } = location.state || {};
 
   const [loading, setLoading] = useState(true);
+  const [attemptId, setAttemptId] = useState(null);
+  const [expiresAt, setExpiresAt] = useState(null);
   const [questions, setQuestions] = useState([]);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [responses, setResponses] = useState([]);
   const [timeRemaining, setTimeRemaining] = useState(0);
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [showInstantFeedback, setShowInstantFeedback] = useState(false);
+  const [revealedKeys, setRevealedKeys] = useState({});
   const [showResumePrompt, setShowResumePrompt] = useState(false);
   const [resumeData, setResumeData] = useState(null);
   const [showMobilePalette, setShowMobilePalette] = useState(false);
@@ -124,77 +127,65 @@ const CustomTest = () => {
   const questionStartRef = useRef(null);
   const lastQuestionIndexRef = useRef(null);
   const questionCardRef = useRef(null);
+  const submittingRef = useRef(false);
   const [palettePage, setPalettePage] = useState(0);
   const PALETTE_PAGE_SIZE = 30;
 
   const fetchQuestions = useCallback(async () => {
     try {
       setLoading(true);
-      let q = query(collection(db, 'questions'), where('examType', '==', settings.examType));
+      const attempt = await startServerAttempt({
+        mode: 'custom',
+        examType: settings.examType,
+        customSettings: settings,
+      });
 
-      const snapshot = await getDocs(q);
-      let allQuestions = snapshot.docs.map((doc) => ({
-        id: doc.id,
-        ...doc.data(),
-      }));
+      const serverQuestions = attempt.questions || [];
+      const specs = attempt.questionSpecs || [];
+      setAttemptId(attempt.attemptId);
+      setExpiresAt(attempt.expiresAt || null);
+      setQuestions(serverQuestions);
 
-      // Apply filters
-      if (settings.subjects.length > 0) {
-        allQuestions = allQuestions.filter((q) => settings.subjects.includes(q.subject));
-      }
-      if (settings.topics.length > 0) {
-        allQuestions = allQuestions.filter((q) => settings.topics.includes(q.topic));
-      }
-      if (settings.difficulty !== 'all') {
-        allQuestions = allQuestions.filter((q) => q.difficulty === settings.difficulty);
-      }
-
-      // Shuffle if enabled
-      if (settings.shuffleQuestions) {
-        allQuestions = shuffleArray(allQuestions);
-      }
-
-      // Take required number
-      const selectedQuestions = allQuestions.slice(0, settings.numberOfQuestions);
-
-      // Randomize options for each question (anti-cheat measure)
-      const randomizedQuestions = randomizeTest(selectedQuestions, currentUser?.uid);
-      setQuestions(randomizedQuestions);
-
-      // Initialize responses
-      const initialResponses = randomizedQuestions.map((q, index) => ({
+      const initialResponses = serverQuestions.map((q, index) => ({
         questionId: q.id,
         selectedAnswer: null,
         markedForReview: false,
         timeTaken: 0,
         visited: index === 0,
-        locked: false, // Once answered and navigated away, answer is locked
-        marksPerQuestion: 1,
-        negativeMarking: settings.negativeMarking ? -0.33 : 0,
+        locked: false,
+        marksPerQuestion: specs[index]?.marksPerQuestion ?? 1,
+        negativeMarking: specs[index]?.negativeMarking ?? (settings.negativeMarking ? -1 / 3 : 0),
       }));
       setResponses(initialResponses);
 
-      // Set timer
       if (settings.hasTimer) {
-        setTimeRemaining(settings.timeLimit * 60);
+        setTimeRemaining(attempt.durationSeconds ?? settings.timeLimit * 60);
       }
 
       setLoading(false);
-      // Enter fullscreen when test starts
       enterFullscreen();
     } catch (error) {
-      logger.error('Error fetching questions:', error);
-      toast.error(messages.TEST_LOAD_FAILED);
+      logger.error('Error starting custom test attempt:', error);
+      toast.error(error?.message || messages.TEST_LOAD_FAILED);
       navigate('/test-selection');
     }
-  }, [navigate, settings, currentUser?.uid, enterFullscreen]);
+  }, [navigate, settings, enterFullscreen]);
 
   const restoreSession = useCallback((session) => {
+    setAttemptId(session.attemptId || null);
+    setExpiresAt(session.expiresAt || null);
     setQuestions(session.questions || []);
     setResponses(session.responses || []);
     setCurrentQuestionIndex(session.currentQuestionIndex || 0);
-    setTimeRemaining(session.timeRemaining || 0);
+    if (session.expiresAt) {
+      setTimeRemaining(
+        Math.max(0, Math.floor((new Date(session.expiresAt).getTime() - Date.now()) / 1000))
+      );
+    } else {
+      setTimeRemaining(session.timeRemaining || 0);
+    }
     setShowInstantFeedback(Boolean(session.showInstantFeedback));
+    setRevealedKeys(session.revealedKeys || {});
     setLoading(false);
   }, []);
 
@@ -222,7 +213,7 @@ const CustomTest = () => {
     questionStartRef.current = Date.now();
   }, []);
 
-  const handleAnswerSelect = (answer) => {
+  const handleAnswerSelect = async (answer) => {
     // Don't allow changing answer if already locked
     if (responses[currentQuestionIndex]?.locked) return;
 
@@ -236,6 +227,22 @@ const CustomTest = () => {
 
     if (settings.showInstantFeedback) {
       setShowInstantFeedback(true);
+      const q = questions[currentQuestionIndex];
+      if (q && attemptId && !revealedKeys[q.id]) {
+        try {
+          const check = await checkPracticeAnswer({
+            attemptId,
+            questionId: q.id,
+            selectedAnswer: answer,
+          });
+          setRevealedKeys((prev) => ({
+            ...prev,
+            [q.id]: { correctAnswer: check.correctAnswer, solution: check.solution },
+          }));
+        } catch (err) {
+          logger.error('Failed to verify instant feedback answer:', err);
+        }
+      }
     }
   };
 
@@ -374,62 +381,49 @@ const CustomTest = () => {
   };
 
   const submitTest = useCallback(async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     try {
       recordTimeSpent();
       clearInterval(timerRef.current);
 
-      const scoreData = calculateScore(responses, questions);
-      const testData = {
-        userId: currentUser.uid,
-        examType: settings.examType,
-        testMode: 'custom',
-        settings: settings,
-        questions: questions.map((q) => q.id),
-        responses: responses,
-        startTime: new Date(
-          Date.now() - (settings.timeLimit * 60 - timeRemaining) * 1000
-        ).toISOString(),
-        endTime: new Date().toISOString(),
-        timeRemaining: timeRemaining,
-        timeTaken: settings.hasTimer ? settings.timeLimit * 60 - timeRemaining : null,
-        score: scoreData.totalMarks,
-        accuracy: scoreData.accuracy,
-        correct: scoreData.correct,
-        incorrect: scoreData.incorrect,
-        skipped: scoreData.skipped,
-        completed: true,
-      };
-
-      const docRef = await addDoc(collection(db, 'tests'), testData);
+      const {
+        testId,
+        questions: gradedQuestions,
+        responses: gradedResponses,
+        cohortKey,
+      } = await submitServerAttempt({
+        attemptId,
+        responses: responses.map((r) => ({
+          questionId: r.questionId,
+          selectedAnswer: r.selectedAnswer ?? null,
+          markedForReview: Boolean(r.markedForReview),
+          visited: Boolean(r.visited),
+          locked: Boolean(r.locked),
+          timeTaken: Number(r.timeTaken || 0),
+        })),
+      });
       clearSession();
 
       // Exit fullscreen before navigating to results
       exitFullscreen();
 
-      navigate('/test/result', {
+      navigate(`/test/result/${testId}`, {
         state: {
-          testId: docRef.id,
-          questions: questions,
-          responses: responses,
+          testId,
+          questions: gradedQuestions,
+          responses: gradedResponses,
           examType: settings.examType,
           testMode: 'custom',
+          cohortKey,
         },
       });
     } catch (error) {
+      submittingRef.current = false;
       logger.error('Error submitting test:', error);
-      toast.error(messages.TEST_SUBMIT_FAILED);
+      toast.error(error?.message || messages.TEST_SUBMIT_FAILED);
     }
-  }, [
-    clearSession,
-    currentUser,
-    exitFullscreen,
-    navigate,
-    questions,
-    recordTimeSpent,
-    responses,
-    settings,
-    timeRemaining,
-  ]);
+  }, [attemptId, clearSession, exitFullscreen, navigate, recordTimeSpent, responses, settings]);
 
   const handleAutoSubmit = useCallback(() => {
     toast.info(messages.TIME_UP);
@@ -448,7 +442,7 @@ const CustomTest = () => {
       return;
     }
     const saved = loadSavedSession(
-      (s) => s.settings?.examType === settings.examType && s.questions?.length
+      (s) => s.settings?.examType === settings.examType && s.questions?.length && Boolean(s.attemptId)
     );
     if (saved) {
       if (location.state?.resume) {
@@ -471,22 +465,28 @@ const CustomTest = () => {
   useEffect(() => {
     if (loading || questions.length === 0) return;
     saveSession({
+      attemptId,
+      expiresAt,
       settings,
       questions,
       responses,
       currentQuestionIndex,
       timeRemaining,
       showInstantFeedback,
+      revealedKeys,
     });
   }, [
     saveSession,
     loading,
+    attemptId,
+    expiresAt,
     settings,
     questions,
     responses,
     currentQuestionIndex,
     timeRemaining,
     showInstantFeedback,
+    revealedKeys,
   ]);
 
   useEffect(() => {
@@ -554,7 +554,12 @@ const CustomTest = () => {
 
   const currentQuestion = questions[currentQuestionIndex];
   const currentResponse = responses[currentQuestionIndex];
-  const isCorrect = currentResponse.selectedAnswer === currentQuestion.correctAnswer;
+  const revealedAnswer = revealedKeys[currentQuestion?.id] || null;
+  const effectiveCorrectAnswer = revealedAnswer?.correctAnswer || currentQuestion?.correctAnswer;
+  const effectiveSolution = revealedAnswer?.solution || currentQuestion?.solution;
+  const isCorrect = Boolean(
+    effectiveCorrectAnswer && currentResponse.selectedAnswer === effectiveCorrectAnswer
+  );
   const isBookmarked = Boolean(bookmarkMap[currentQuestion.id]);
 
   const statusCounts = {
@@ -848,9 +853,14 @@ const CustomTest = () => {
               <div className="space-y-3 mb-8">
                 {['A', 'B', 'C', 'D'].map((option) => {
                   const isSelected = currentResponse.selectedAnswer === option;
-                  const isCorrectOption = option === currentQuestion.correctAnswer;
+                  const isCorrectOption = Boolean(
+                    effectiveCorrectAnswer && option === effectiveCorrectAnswer
+                  );
                   const showFeedback =
-                    settings.showInstantFeedback && showInstantFeedback && isSelected;
+                    settings.showInstantFeedback &&
+                    showInstantFeedback &&
+                    isSelected &&
+                    Boolean(effectiveCorrectAnswer);
                   const isLocked = currentResponse.locked;
 
                   return (
@@ -897,7 +907,8 @@ const CustomTest = () => {
               {/* Instant Feedback */}
               {settings.showInstantFeedback &&
                 showInstantFeedback &&
-                currentResponse.selectedAnswer && (
+                currentResponse.selectedAnswer &&
+                effectiveCorrectAnswer && (
                   <div
                     className={`mb-6 p-4 rounded-lg border-l-4 ${
                       isCorrect ? 'bg-green-50 border-green-500' : 'bg-red-50 border-red-500'
@@ -911,11 +922,11 @@ const CustomTest = () => {
                     <p className={`text-sm ${isCorrect ? 'text-green-700' : 'text-red-700'}`}>
                       {isCorrect
                         ? 'Well done!'
-                        : `The correct answer is ${currentQuestion.correctAnswer}`}
+                        : `The correct answer is ${effectiveCorrectAnswer}`}
                     </p>
                     <div className="mt-3 pt-3 border-t border-gray-300">
                       <p className="text-sm font-semibold text-gray-800 mb-1">Explanation:</p>
-                      <p className="text-sm text-gray-700">{currentQuestion.solution}</p>
+                      <p className="text-sm text-gray-700">{effectiveSolution}</p>
                     </div>
                   </div>
                 )}

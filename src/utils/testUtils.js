@@ -207,10 +207,14 @@ export const generateSessionId = () => {
  */
 export const isValidSession = (session, userId, maxAge = 6 * 60 * 60 * 1000) => {
   if (!session) return false;
-  if (session.userId && session.userId !== userId) return false;
+  if (userId) {
+    if (!session.userId || session.userId !== userId) return false;
+  } else if (session.userId) {
+    return false;
+  }
 
   const updatedAt = session.updatedAt ? new Date(session.updatedAt).getTime() : 0;
-  if (Date.now() - updatedAt > maxAge) return false;
+  if (!updatedAt || Date.now() - updatedAt > maxAge) return false;
 
   return true;
 };

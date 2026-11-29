@@ -126,4 +126,32 @@ export async function checkRateLimit(uid, { collection, max, windowMs }) {
   return checkMemoryRateLimit(`${collection}:${docId}`, max, windowMs, bucket);
 }
 
+export async function isUserAdmin(uid) {
+  if (!uid || !hasFirestoreAccess()) return false;
+  try {
+    const snap = await admin.firestore().collection('users').doc(uid).get();
+    return snap.exists && snap.data()?.isAdmin === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getUserPublicDisplay(uid) {
+  if (!uid || !hasFirestoreAccess()) {
+    return { displayName: 'User', photoURL: null };
+  }
+  try {
+    const snap = await admin.firestore().collection('users').doc(uid).get();
+    if (!snap.exists) return { displayName: '[Deleted User]', photoURL: null, isDeleted: true };
+    const data = snap.data() || {};
+    return {
+      displayName: data.name || 'User',
+      photoURL: data.photoURL || null,
+      isDeleted: false,
+    };
+  } catch {
+    return { displayName: 'User', photoURL: null, isDeleted: false };
+  }
+}
+
 export { admin };

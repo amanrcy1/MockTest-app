@@ -1,7 +1,5 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, Navigate } from 'react-router-dom';
-import { collection, addDoc } from 'firebase/firestore';
-import { db } from '../../config/firebase';
 import toast, { messages } from '../../utils/toast';
 import {
   EXAM_PATTERNS,
@@ -13,6 +11,7 @@ import { sanitizeForStorage } from '../../utils/testUtils';
 import { useAuth } from '../../context/AuthContext';
 import { logAdminAction } from '../../utils/auditLog';
 import logger from '../../utils/logger';
+import { createQuestionWithKey } from '../../services/adminQuestionService';
 
 const AddQuestion = () => {
   const navigate = useNavigate();
@@ -125,9 +124,9 @@ const AddQuestion = () => {
         isActive: true,
       };
 
-      // Add to Firestore
-      const docRef = await addDoc(collection(db, 'questions'), questionData);
-      logAdminAction({ adminId: userDetails?.userId, action: 'addQuestion', targetId: docRef.id });
+      // Add to Firestore (separated public question + protected questionKeys)
+      const questionId = await createQuestionWithKey(questionData);
+      logAdminAction({ adminId: userDetails?.userId, action: 'addQuestion', targetId: questionId });
       toast.success(messages.QUESTION_ADDED);
 
       // Reset form

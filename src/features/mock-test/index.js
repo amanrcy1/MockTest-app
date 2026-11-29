@@ -15,8 +15,7 @@ export {
 } from './utils/resultAnalytics';
 export {
   explainQuestionWithAi,
-  fetchExamPercentile,
-  fetchMockTestQuestions,
   fetchTestResultById,
+  startMockTestAttempt,
   submitMockTestAttempt,
 } from './services/mockTestService';
