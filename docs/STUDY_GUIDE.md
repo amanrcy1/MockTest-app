@@ -608,7 +608,7 @@ A: Uses `window.onbeforeunload` to show browser's native "Leave page?" dialog wh
 
 ## 8. Practice Mode
 
-**File:** `src/pages/test/PracticeMode.js` | **Route:** `/test/practice` | **Access:** Protected
+**File:** `src/features/practice/pages/PracticeModePage.js` | **Route:** `/test/practice` | **Access:** Protected
 
 ### Differences from Mock Test
 

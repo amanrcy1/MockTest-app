@@ -26,7 +26,7 @@ const PaperSelection = lazy(() => import('./pages/test/PaperSelection'));
 const TestResult = lazy(() =>
   import('./features/mock-test/pages/TestResultPage')
 );
-const PracticeMode = lazy(() => import('./pages/test/PracticeMode'));
+const PracticeMode = lazy(() => import('./features/practice/pages/PracticeModePage'));
 const CustomTestSetup = lazy(() => import('./pages/test/CustomTestSetup'));
 const CustomTest = lazy(() => import('./pages/test/CustomTest'));
 const Leaderboard = lazy(() => import('./pages/user/Leaderboard'));

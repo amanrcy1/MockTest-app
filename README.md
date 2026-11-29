@@ -116,6 +116,7 @@ mockzam/
 │   ├── ai-chat.js                #   AI doubt resolver chat endpoint
 │   ├── ai-explanation.js         #   Per-question AI explanation endpoint
 │   └── __tests__/                #   Serverless helper unit tests
+├── docs/                         # Supplementary project & study guides (`STUDY_GUIDE.md`)
 ├── public/                       # Static assets (copied to dist/)
 │   ├── favicon.svg / .ico        #   App favicon (SVG + ICO fallback)
 │   ├── logo.svg                  #   App logo
@@ -128,11 +129,15 @@ mockzam/
 │   └── generate-remaining-exams.cjs # CSAT/IAS question generator
 ├── src/
 │   ├── features/                 # Feature-based modules (incremental migration)
-│   │   └── mock-test/            #   Mock test execution & results feature
-│   │       ├── pages/            #     MockTestPage, TestResultPage
-│   │       ├── services/         #     mockTestService (Firestore & AI boundary)
-│   │       ├── utils/            #     sectionBuilder, resultAnalytics (pure logic)
-│   │       ├── tests/            #     Feature unit, service, and page tests
+│   │   ├── mock-test/            #   Mock test execution & results feature
+│   │   │   ├── pages/            #     MockTestPage, TestResultPage
+│   │   │   ├── services/         #     mockTestService (Firestore & AI boundary)
+│   │   │   ├── utils/            #     sectionBuilder, resultAnalytics (pure logic)
+│   │   │   ├── tests/            #     Feature unit, service, and page tests
+│   │   │   └── index.js          #     Public feature exports
+│   │   └── practice/             #   Untimed practice mode feature
+│   │       ├── pages/            #     PracticeModePage
+│   │       ├── tests/            #     Colocated practice page tests
 │   │       └── index.js          #     Public feature exports
 │   ├── shared/                   # Domain-independent shared infrastructure & config
 │   │   ├── config/               #   constants.js, examPatterns.js

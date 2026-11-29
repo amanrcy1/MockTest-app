@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import toast, { messages } from '../../utils/toast';
-import { useAuth } from '../../context/AuthContext';
-import { EXAM_PATTERNS } from '../../utils/examPatterns';
-import { STORAGE_KEYS } from '../../shared/config/constants';
+import toast, { messages } from '../../../utils/toast';
+import { useAuth } from '../../../context/AuthContext';
+import { EXAM_PATTERNS } from '../../../shared/config/examPatterns';
+import { STORAGE_KEYS } from '../../../shared/config/constants';
 import {
   getQuestionStatus,
   getStatusColor,
-} from '../../utils/testUtils';
+} from '../../../utils/testUtils';
 import {
   useKeyboardShortcuts,
   useNavigationBlock,
@@ -15,10 +15,10 @@ import {
   useAttemptReducer,
   useBookmarks,
   useErrorReport,
-} from '../../hooks';
-import { PageSpinner, ResumePrompt, ReportModal } from '../../components';
-import logger from '../../utils/logger';
-import { startServerAttempt, submitServerAttempt } from '../../shared/lib/attemptApi';
+} from '../../../hooks';
+import { PageSpinner, ResumePrompt, ReportModal } from '../../../components';
+import logger from '../../../utils/logger';
+import { startServerAttempt, submitServerAttempt } from '../../../shared/lib/attemptApi';
 
 const PracticeMode = () => {
   const navigate = useNavigate();
