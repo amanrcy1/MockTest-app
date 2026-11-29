@@ -1,54 +1,10 @@
 // Vercel Serverless Function for AI Explanations
-import admin from 'firebase-admin';
 import { applyCors } from './_cors.js';
-
-if (!admin.apps.length) {
-  const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
-  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n');
-
-  if (projectId && clientEmail && privateKey) {
-    admin.initializeApp({
-      credential: admin.credential.cert({
-        projectId,
-        clientEmail,
-        privateKey,
-      }),
-      projectId,
-    });
-  } else if (projectId) {
-    admin.initializeApp({ projectId });
-  } else {
-    admin.initializeApp();
-  }
-}
+import { checkRateLimit, verifyAuth } from './_firebaseAdmin.js';
 
 const RATE_LIMIT_WINDOW = 60_000;
 const RATE_LIMIT_MAX = 15;
 const RATE_LIMIT_COLLECTION = 'rateLimitsExplanations';
-
-async function isRateLimited(uid) {
-  const now = Date.now();
-  const bucket = Math.floor(now / RATE_LIMIT_WINDOW);
-  const docId = `${uid}_${bucket}`;
-  const ref = admin.firestore().collection(RATE_LIMIT_COLLECTION).doc(docId);
-
-  const count = await admin.firestore().runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    const existing = snap.exists ? snap.data().count || 0 : 0;
-    const next = existing + 1;
-    tx.set(ref, {
-      uid,
-      count: next,
-      bucket,
-      expiresAt: new Date((bucket + 2) * RATE_LIMIT_WINDOW),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    }, { merge: true });
-    return next;
-  });
-
-  return count > RATE_LIMIT_MAX;
-}
 
 function truncate(str, maxLen) {
   if (typeof str !== 'string') return '';
@@ -58,13 +14,6 @@ function truncate(str, maxLen) {
 function validateOptions(options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) return false;
   return ['A', 'B', 'C', 'D'].every(k => typeof options[k] === 'string' && options[k].length > 0);
-}
-
-async function verifyAuth(req) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader?.startsWith('Bearer ')) return null;
-  try { return await admin.auth().verifyIdToken(authHeader.split('Bearer ')[1]); }
-  catch { return null; }
 }
 
 // Detect if question involves math/calculation
@@ -142,7 +91,15 @@ export default async function handler(req, res) {
 
   const decodedToken = await verifyAuth(req);
   if (!decodedToken) return res.status(401).json({ error: 'Unauthorized' });
-  if (await isRateLimited(decodedToken.uid)) return res.status(429).json({ error: 'Too many requests.' });
+  if (
+    await checkRateLimit(decodedToken.uid, {
+      collection: RATE_LIMIT_COLLECTION,
+      max: RATE_LIMIT_MAX,
+      windowMs: RATE_LIMIT_WINDOW,
+    })
+  ) {
+    return res.status(429).json({ error: 'Too many requests.' });
+  }
 
   try {
     const {
