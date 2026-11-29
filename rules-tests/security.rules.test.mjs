@@ -20,7 +20,7 @@ let testEnv;
 describe('Firestore & Storage Security Rules', () => {
   beforeAll(async () => {
     testEnv = await initializeTestEnvironment({
-      projectId: 'mockzam-rules-test',
+      projectId: 'demo-mocktest',
       firestore: {
         rules: fs.readFileSync('firestore.rules', 'utf8'),
       },
