@@ -434,8 +434,10 @@ const localStorageMock = (() => {
     clear: vi.fn(() => {
       Object.keys(store).forEach((k) => delete store[k]);
     }),
-    length: 0,
-    key: vi.fn(),
+    get length() {
+      return Object.keys(store).length;
+    },
+    key: vi.fn((index) => Object.keys(store)[index] ?? null),
   };
 })();
 global.localStorage = localStorageMock;
@@ -453,6 +455,7 @@ afterEach(() => {
   localStorageMock.clear.mockImplementation(() => {
     Object.keys(_storage).forEach((k) => delete _storage[k]);
   });
+  localStorageMock.key.mockImplementation((index) => Object.keys(_storage)[index] ?? null);
 });
 
 global.scrollTo = vi.fn();

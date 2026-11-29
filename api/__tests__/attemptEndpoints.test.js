@@ -383,7 +383,7 @@ describe('attempt and result API endpoints', () => {
     expect(byId.q3.question.correctAnswer).toBeNull();
     expect(byId.q3.question.solution).toBeNull();
 
-    // Finalizing the active exam and completing a test with q1 unlocks both
+    // Finalizing the active exam and completing a server-graded test with q1 unlocks both
     mockState.attempts.set('att-active-exam', {
       userId: 'owner-1',
       status: 'finalized',
@@ -393,6 +393,7 @@ describe('attempt and result API endpoints', () => {
     mockState.tests.set('new-test', {
       userId: 'owner-1',
       completed: true,
+      gradingSource: 'server',
       questions: ['q1', 'q3'],
     });
 
@@ -412,5 +413,78 @@ describe('attempt and result API endpoints', () => {
     expect(byIdAfter.q1.question.correctAnswer).toBe('B');
     expect(byIdAfter.q3.solutionUnlocked).toBe(true);
     expect(byIdAfter.q3.question.correctAnswer).toBe('D');
+  });
+
+  it('keeps bookmarked solutions locked when only a legacy browser-scored record exists, and unlocks after a server-finalized attempt', async () => {
+    const { default: resultHandler } = await import('../attempt-result.js');
+
+    mockState.bookmarks.set('b-legacy', {
+      userId: 'owner-1',
+      questionId: 'q1',
+      examType: 'CDS',
+    });
+
+    // Legacy browser-scored record (no gradingSource: 'server')
+    mockState.tests.set('legacy-browser-test', {
+      userId: 'owner-1',
+      completed: true,
+      gradingSource: 'legacy-client',
+      gradingVersion: 1,
+      score: 1,
+      questions: ['q1'],
+    });
+    // Another student's server-graded test must not unlock owner-1's bookmark either
+    mockState.tests.set('other-student-server-test', {
+      userId: 'other-student',
+      completed: true,
+      gradingSource: 'server',
+      gradingVersion: 2,
+      score: 1,
+      questions: ['q1'],
+    });
+
+    const lockedRes = makeRes();
+    await resultHandler(
+      {
+        method: 'GET',
+        url: '/api/attempt-result?scope=bookmarks',
+        query: { scope: 'bookmarks' },
+        headers: { authorization: 'Bearer tok', host: 'mockzam.vercel.app' },
+      },
+      lockedRes
+    );
+
+    expect(lockedRes.statusCode).toBe(200);
+    expect(lockedRes.body.bookmarks).toHaveLength(1);
+    expect(lockedRes.body.bookmarks[0].solutionUnlocked).toBe(false);
+    expect(lockedRes.body.bookmarks[0].question.correctAnswer).toBeNull();
+    expect(lockedRes.body.bookmarks[0].question.solution).toBeNull();
+
+    // Now add a server-finalized attempt owned by owner-1
+    mockState.tests.set('server-graded-test', {
+      userId: 'owner-1',
+      completed: true,
+      gradingSource: 'server',
+      gradingVersion: 2,
+      score: 1,
+      questions: ['q1'],
+    });
+
+    const unlockedRes = makeRes();
+    await resultHandler(
+      {
+        method: 'GET',
+        url: '/api/attempt-result?scope=bookmarks',
+        query: { scope: 'bookmarks' },
+        headers: { authorization: 'Bearer tok', host: 'mockzam.vercel.app' },
+      },
+      unlockedRes
+    );
+
+    expect(unlockedRes.statusCode).toBe(200);
+    expect(unlockedRes.body.bookmarks).toHaveLength(1);
+    expect(unlockedRes.body.bookmarks[0].solutionUnlocked).toBe(true);
+    expect(unlockedRes.body.bookmarks[0].question.correctAnswer).toBe('B');
+    expect(unlockedRes.body.bookmarks[0].question.solution).toBe('Two is correct.');
   });
 });

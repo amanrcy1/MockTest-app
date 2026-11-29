@@ -22,10 +22,23 @@ import {
 import { doc, setDoc, getDoc, deleteDoc } from 'firebase/firestore';
 import { auth, db } from '../config/firebase';
 import { useSessionTimeout } from '../hooks/useSessionTimeout';
+import { clearAllTestSessions } from '../hooks/useTestSession';
+import { clearExplanationCache } from '../services/aiService';
 import logger from '../utils/logger';
 
 const AuthContext = createContext();
 const AUTH_REDIRECT_INTENT_KEY = 'auth.google.redirect.intent';
+
+const clearUserScopedClientState = () => {
+  clearAllTestSessions();
+  clearExplanationCache();
+  try {
+    sessionStorage.removeItem('ai_chat_stats');
+    localStorage.removeItem('ai_chat_messages');
+  } catch {
+    // Ignore storage access failures
+  }
+};
 
 export const useAuth = () => {
   return useContext(AuthContext);
@@ -98,6 +111,8 @@ export const AuthProvider = ({ children }) => {
 
   // Track whether redirect processing is done so onAuthStateChanged can coordinate
   const redirectProcessedRef = useRef(!sessionStorage.getItem(AUTH_REDIRECT_INTENT_KEY));
+  // Track previous authenticated UID to clear user-scoped caches on account switch/sign-out
+  const previousUidRef = useRef(null);
   // Keep persistence setup resilient across browsers that block local storage
   const persistenceConfiguredRef = useRef(false);
   const persistencePromiseRef = useRef(null);
@@ -308,6 +323,7 @@ export const AuthProvider = ({ children }) => {
       await signOut(auth);
       setUserDetails(null);
       localStorage.removeItem('rememberMe');
+      clearUserScopedClientState();
       return { success: true };
     } catch (error) {
       logger.error('Logout error:', error);
@@ -331,6 +347,7 @@ export const AuthProvider = ({ children }) => {
     await signOut(auth);
     setUserDetails(null);
     localStorage.removeItem('rememberMe');
+    clearUserScopedClientState();
     const { toast } = await import('react-toastify');
     toast.info('You were logged out due to inactivity.');
   }, []);
@@ -395,6 +412,11 @@ export const AuthProvider = ({ children }) => {
   // ------------------------------------------
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      const nextUid = user?.uid || null;
+      if (previousUidRef.current && previousUidRef.current !== nextUid) {
+        clearUserScopedClientState();
+      }
+      previousUidRef.current = nextUid;
       setCurrentUser(user);
       if (user) {
         // If a redirect is still being processed, don't fetch yet —

@@ -49,15 +49,21 @@ async function handleBookmarkReview(req, res, decodedToken) {
 
   if (!adminUser) {
     testsSnap?.forEach((docSnap) => {
-      const qIds = docSnap.data()?.questions;
-      if (Array.isArray(qIds)) {
-        qIds.forEach((id) => unlockedQuestionIds.add(id));
+      const data = docSnap.data() || {};
+      if (
+        data.userId === decodedToken.uid &&
+        data.completed === true &&
+        data.gradingSource === 'server' &&
+        Array.isArray(data.questions)
+      ) {
+        data.questions.forEach((id) => unlockedQuestionIds.add(id));
       }
     });
 
     const nowMs = Date.now();
     attemptsSnap?.forEach((docSnap) => {
       const attempt = docSnap.data() || {};
+      if (attempt.userId !== decodedToken.uid) return;
       if (attempt.allowInstantReveal && Array.isArray(attempt.revealedQuestionIds)) {
         attempt.revealedQuestionIds.forEach((id) => unlockedQuestionIds.add(id));
       }

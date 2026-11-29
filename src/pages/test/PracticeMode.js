@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import toast, { messages } from '../../utils/toast';
 import { useAuth } from '../../context/AuthContext';
 import { EXAM_PATTERNS } from '../../utils/examPatterns';
+import { STORAGE_KEYS } from '../../shared/config/constants';
 import {
   getQuestionStatus,
   getStatusColor,
@@ -11,6 +12,7 @@ import {
   useKeyboardShortcuts,
   useNavigationBlock,
   useTestSession,
+  useAttemptReducer,
   useBookmarks,
   useErrorReport,
 } from '../../hooks';
@@ -25,12 +27,29 @@ const PracticeMode = () => {
   const examType = location.state?.examType;
 
   const [loading, setLoading] = useState(true);
-  const [attemptId, setAttemptId] = useState(null);
-  const [questions, setQuestions] = useState([]);
-  const [sections, setSections] = useState([]);
-  const [currentSectionIndex, setCurrentSectionIndex] = useState(0);
-  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
-  const [responses, setResponses] = useState([]);
+  const {
+    state: attemptState,
+    stateRef: attemptStateRef,
+    statusCounts,
+    progressPercent,
+    recordTimeSpent,
+    resetQuestionClock,
+    initAttempt,
+    restoreAttempt,
+    selectAnswer,
+    toggleMark,
+    clearResponse,
+    navigateQuestion,
+    skipQuestion,
+    setSubmittingState,
+  } = useAttemptReducer();
+  const {
+    questions,
+    sections,
+    currentSectionIndex,
+    currentQuestionIndex,
+    responses,
+  } = attemptState;
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [showInstructions, setShowInstructions] = useState(true);
   const [showDetails, setShowDetails] = useState(false);
@@ -40,8 +59,6 @@ const PracticeMode = () => {
   const [showMobilePalette, setShowMobilePalette] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
 
-  const questionStartRef = useRef(null);
-  const lastQuestionIndexRef = useRef(null);
   const questionCardRef = useRef(null);
   const submittingRef = useRef(false);
   const [palettePage, setPalettePage] = useState(0);
@@ -50,9 +67,9 @@ const PracticeMode = () => {
   const examPattern = EXAM_PATTERNS[examType];
 
   // Shared hooks
-  const { saveSession, loadSavedSession, clearSession } = useTestSession(
-    'practiceTestSession',
-    'activeTestSession',
+  const { saveSession, flushSession, loadSavedSession, clearSession } = useTestSession(
+    STORAGE_KEYS.PRACTICE_SESSION,
+    STORAGE_KEYS.ACTIVE_SESSION,
     { mode: 'practice', examType, userId: currentUser?.uid }
   );
   const { bookmarkMap, loadBookmarks, toggleBookmark } = useBookmarks(currentUser?.uid, examType);
@@ -91,13 +108,6 @@ const PracticeMode = () => {
         return;
       }
 
-      setAttemptId(attempt.attemptId);
-      setSections(sectionMeta);
-      setQuestions(serverQuestions);
-
-      setCurrentSectionIndex(0);
-      setCurrentQuestionIndex(sectionMeta[0]?.startIndex || 0);
-
       const initialResponses = serverQuestions.map((question) => ({
         questionId: question.id,
         selectedAnswer: null,
@@ -108,95 +118,131 @@ const PracticeMode = () => {
         marksPerQuestion: sectionMeta[0]?.marksPerQuestion ?? 2,
         negativeMarking: sectionMeta[0]?.negativeMarking ?? -0.66,
       }));
-      setResponses(initialResponses);
+      initAttempt({
+        attemptId: attempt.attemptId,
+        questions: serverQuestions,
+        sections: sectionMeta,
+        responses: initialResponses,
+        currentSectionIndex: 0,
+        currentQuestionIndex: sectionMeta[0]?.startIndex || 0,
+      });
       setLoading(false);
     } catch (error) {
       logger.error('Error starting practice attempt:', error);
       toast.error(error?.message || messages.TEST_LOAD_FAILED);
       navigate('/test-selection');
     }
-  }, [examType, navigate]);
+  }, [examType, initAttempt, navigate]);
 
-  const restoreSession = useCallback((session) => {
-    setAttemptId(session.attemptId || null);
-    setQuestions(session.questions || []);
-    setSections(session.sections || []);
-    setResponses(session.responses || []);
-    setCurrentSectionIndex(session.currentSectionIndex || 0);
-    // On resume, jump to first unanswered question
-    const firstUnanswered = (session.responses || []).findIndex(
-      (r) => !r.selectedAnswer && !r.visited
-    );
-    const resumeIndex = firstUnanswered >= 0 ? firstUnanswered : session.currentQuestionIndex || 0;
-    setCurrentQuestionIndex(resumeIndex);
-    setShowInstructions(false);
-    setLoading(false);
-  }, []);
-
-  const recordTimeSpent = useCallback(() => {
-    if (questionStartRef.current === null || lastQuestionIndexRef.current === null) {
-      return;
-    }
-    const delta = Math.floor((Date.now() - questionStartRef.current) / 1000);
-    if (delta <= 0) {
-      questionStartRef.current = Date.now();
-      return;
-    }
-
-    const indexToUpdate = lastQuestionIndexRef.current;
-    setResponses((prev) => {
-      const updated = [...prev];
-      if (updated[indexToUpdate]) {
-        updated[indexToUpdate] = {
-          ...updated[indexToUpdate],
-          timeTaken: (updated[indexToUpdate].timeTaken || 0) + delta,
-        };
-      }
-      return updated;
-    });
-    questionStartRef.current = Date.now();
-  }, []);
-
-  const submitTest = useCallback(async () => {
-    if (submittingRef.current) return;
-    submittingRef.current = true;
-    try {
-      recordTimeSpent();
-
-      const {
-        testId,
-        questions: gradedQuestions,
-        responses: gradedResponses,
-        cohortKey,
-      } = await submitServerAttempt({
-        attemptId,
-        responses: responses.map((r) => ({
-          questionId: r.questionId,
-          selectedAnswer: r.selectedAnswer ?? null,
-          markedForReview: Boolean(r.markedForReview),
-          visited: Boolean(r.visited),
-          locked: Boolean(r.locked),
-          timeTaken: Number(r.timeTaken || 0),
-        })),
+  const restoreSession = useCallback(
+    (session) => {
+      // On resume, jump to first unanswered question
+      const firstUnanswered = (session.responses || []).findIndex(
+        (r) => !r.selectedAnswer && !r.visited
+      );
+      const resumeIndex = firstUnanswered >= 0 ? firstUnanswered : session.currentQuestionIndex || 0;
+      restoreAttempt({
+        attemptId: session.attemptId || null,
+        questions: session.questions || [],
+        sections: session.sections || [],
+        responses: session.responses || [],
+        currentSectionIndex: session.currentSectionIndex || 0,
+        currentQuestionIndex: resumeIndex,
+        submissionPending: Boolean(session.submissionPending),
       });
-      clearSession();
+      setShowInstructions(false);
+      setLoading(false);
+    },
+    [restoreAttempt]
+  );
 
-      navigate(`/test/result/${testId}`, {
-        state: {
+  const buildSessionSnapshot = useCallback(
+    (overrides = {}) => {
+      const latest = attemptStateRef.current;
+      return {
+        attemptId: latest.attemptId,
+        examType,
+        questions: latest.questions,
+        sections: latest.sections,
+        responses: latest.responses,
+        currentSectionIndex: latest.currentSectionIndex,
+        currentQuestionIndex: latest.currentQuestionIndex,
+        submissionPending: latest.submissionPending,
+        ...overrides,
+      };
+    },
+    [attemptStateRef, examType]
+  );
+
+  const submitTestRef = useRef(null);
+
+  const submitTest = useCallback(
+    async (overrideAttempt = null) => {
+      const targetAttemptId = overrideAttempt?.attemptId ?? attemptStateRef.current.attemptId;
+      if (submittingRef.current || !targetAttemptId) return;
+      submittingRef.current = true;
+      setSubmittingState(true, true);
+
+      const finalResponses = overrideAttempt?.responses ?? recordTimeSpent();
+      flushSession?.(
+        buildSessionSnapshot({
+          attemptId: targetAttemptId,
+          responses: finalResponses,
+          submissionPending: true,
+        })
+      );
+
+      try {
+        const {
           testId,
           questions: gradedQuestions,
           responses: gradedResponses,
-          examType,
-          testMode: 'practice',
           cohortKey,
-        },
-      });
-    } catch (error) {
-      submittingRef.current = false;
-      logger.error('Error submitting test:', error);
-      toast.error(error?.message || messages.TEST_SUBMIT_FAILED);
-    }
-  }, [attemptId, clearSession, examType, navigate, recordTimeSpent, responses]);
+        } = await submitServerAttempt({
+          attemptId: targetAttemptId,
+          responses: finalResponses.map((r) => ({
+            questionId: r.questionId,
+            selectedAnswer: r.selectedAnswer ?? null,
+            markedForReview: Boolean(r.markedForReview),
+            visited: Boolean(r.visited),
+            locked: Boolean(r.locked),
+            timeTaken: Number(r.timeTaken || 0),
+          })),
+        });
+        clearSession();
+
+        navigate(`/test/result/${testId}`, {
+          state: {
+            testId,
+            questions: gradedQuestions,
+            responses: gradedResponses,
+            examType,
+            testMode: 'practice',
+            cohortKey,
+          },
+        });
+      } catch (error) {
+        submittingRef.current = false;
+        setSubmittingState(false, false);
+        logger.error('Error submitting test:', error);
+        toast.error(error?.message || messages.TEST_SUBMIT_FAILED);
+      }
+    },
+    [
+      attemptStateRef,
+      buildSessionSnapshot,
+      clearSession,
+      examType,
+      flushSession,
+      navigate,
+      recordTimeSpent,
+      setSubmittingState,
+    ]
+  );
+
+  useEffect(() => {
+    submitTestRef.current = submitTest;
+  }, [submitTest]);
 
   useEffect(() => {
     if (!examType || !examPattern) {
@@ -209,7 +255,15 @@ const PracticeMode = () => {
       (s) => s.examType === examType && s.questions?.length && Boolean(s.attemptId)
     );
     if (saved) {
-      if (location.state?.resume) {
+      if (saved.submissionPending) {
+        restoreSession(saved);
+        setTimeout(() => {
+          submitTestRef.current?.({
+            attemptId: saved.attemptId,
+            responses: saved.responses,
+          });
+        }, 0);
+      } else if (location.state?.resume) {
         restoreSession(saved);
       } else {
         setResumeData(saved);
@@ -236,251 +290,166 @@ const PracticeMode = () => {
 
   useEffect(() => {
     if (loading || showInstructions || questions.length === 0) return;
-    saveSession({
-      attemptId,
-      examType,
-      questions,
-      sections,
-      responses,
-      currentSectionIndex,
-      currentQuestionIndex,
-    });
+    saveSession(buildSessionSnapshot());
   }, [
     saveSession,
+    buildSessionSnapshot,
     loading,
     showInstructions,
-    attemptId,
-    examType,
-    questions,
-    sections,
+    questions.length,
     responses,
     currentSectionIndex,
     currentQuestionIndex,
   ]);
 
   useEffect(() => {
-    if (showInstructions) {
-      return;
-    }
-    if (lastQuestionIndexRef.current !== null) {
-      recordTimeSpent();
-    }
-    lastQuestionIndexRef.current = currentQuestionIndex;
-    questionStartRef.current = Date.now();
-  }, [currentQuestionIndex, recordTimeSpent, showInstructions]);
+    if (loading || showInstructions || questions.length === 0) return undefined;
+    const handleBeforeUnload = () => {
+      const finalResponses = recordTimeSpent();
+      flushSession?.(buildSessionSnapshot({ responses: finalResponses }));
+    };
+    window.addEventListener('pagehide', handleBeforeUnload);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('pagehide', handleBeforeUnload);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [
+    loading,
+    showInstructions,
+    questions.length,
+    recordTimeSpent,
+    flushSession,
+    buildSessionSnapshot,
+  ]);
+
+  const notifyLockIfNeeded = useCallback(
+    (index, { unmarkOnLock = false } = {}) => {
+      const resp = attemptStateRef.current.responses[index];
+      if (resp?.selectedAnswer && !resp?.locked && (unmarkOnLock || !resp?.markedForReview)) {
+        toast.info(messages.ANSWER_LOCKED(index + 1), {
+          autoClose: 1500,
+          hideProgressBar: true,
+          toastId: `lock-${index}`,
+        });
+      }
+    },
+    [attemptStateRef]
+  );
 
   const handleAnswerSelect = useCallback(
     (answer) => {
-      setResponses((prev) => {
-        if (prev[currentQuestionIndex]?.locked) {
-          return prev;
-        }
-        const newResponses = [...prev];
-        newResponses[currentQuestionIndex] = {
-          ...newResponses[currentQuestionIndex],
-          selectedAnswer: answer,
-          visited: true,
-        };
-        return newResponses;
-      });
+      selectAnswer(answer);
     },
-    [currentQuestionIndex]
+    [selectAnswer]
   );
 
   const handleMarkForReview = useCallback(() => {
-    setResponses((prev) => {
-      const newResponses = [...prev];
-      newResponses[currentQuestionIndex] = {
-        ...newResponses[currentQuestionIndex],
-        markedForReview: !newResponses[currentQuestionIndex]?.markedForReview,
-        visited: true,
-      };
-      return newResponses;
-    });
-  }, [currentQuestionIndex]);
+    toggleMark();
+  }, [toggleMark]);
 
   const handleClearResponse = useCallback(() => {
-    setResponses((prev) => {
-      if (prev[currentQuestionIndex]?.locked) {
-        return prev;
-      }
-      const newResponses = [...prev];
-      newResponses[currentQuestionIndex] = {
-        ...newResponses[currentQuestionIndex],
-        selectedAnswer: null,
-      };
-      return newResponses;
-    });
-  }, [currentQuestionIndex]);
+    clearResponse();
+  }, [clearResponse]);
 
   const goToQuestion = useCallback(
     (index) => {
       const section = sections[currentSectionIndex];
-      if (index < section.startIndex || index > section.endIndex) {
+      if (!section || index < section.startIndex || index > section.endIndex) {
         return;
       }
-      // Lock current question if answered and not marked (palette click = same as Next)
-      setResponses((prev) => {
-        const newResponses = [...prev];
-        const cur = newResponses[currentQuestionIndex];
-        if (cur?.selectedAnswer && !cur?.locked && !cur?.markedForReview) {
-          newResponses[currentQuestionIndex] = { ...cur, locked: true };
-        }
-        newResponses[index] = { ...newResponses[index], visited: true };
-        return newResponses;
+      notifyLockIfNeeded(currentQuestionIndex);
+      navigateQuestion({
+        fromIndex: currentQuestionIndex,
+        toIndex: index,
+        lockCurrent: true,
       });
-      setCurrentQuestionIndex(index);
     },
-    [sections, currentSectionIndex, currentQuestionIndex]
+    [sections, currentSectionIndex, currentQuestionIndex, navigateQuestion, notifyLockIfNeeded]
   );
 
   const handleNext = useCallback(() => {
-    let shouldShowToast = false;
-    let questionNum = 0;
-
-    setResponses((prev) => {
-      const newResponses = [...prev];
-      if (
-        newResponses[currentQuestionIndex]?.selectedAnswer &&
-        !newResponses[currentQuestionIndex]?.locked &&
-        !newResponses[currentQuestionIndex]?.markedForReview
-      ) {
-        newResponses[currentQuestionIndex] = {
-          ...newResponses[currentQuestionIndex],
-          locked: true,
-        };
-        shouldShowToast = true;
-        questionNum = currentQuestionIndex + 1;
-      }
-      return newResponses;
-    });
-
-    if (shouldShowToast) {
-      toast.info(messages.ANSWER_LOCKED(questionNum), {
-        autoClose: 1500,
-        hideProgressBar: true,
-        toastId: `lock-${questionNum - 1}`,
-      });
-    }
-
     const section = sections[currentSectionIndex];
+    if (!section) return;
+    notifyLockIfNeeded(currentQuestionIndex);
+
     if (currentQuestionIndex < section.endIndex) {
-      goToQuestion(currentQuestionIndex + 1);
+      navigateQuestion({
+        fromIndex: currentQuestionIndex,
+        toIndex: currentQuestionIndex + 1,
+        lockCurrent: true,
+      });
       return;
     }
     if (currentSectionIndex < sections.length - 1) {
-      setCurrentSectionIndex((index) => index + 1);
+      const nextSection = sections[currentSectionIndex + 1];
+      navigateQuestion({
+        fromIndex: currentQuestionIndex,
+        toIndex: nextSection.startIndex,
+        nextSectionIndex: currentSectionIndex + 1,
+        lockCurrent: true,
+      });
     }
-  }, [sections, currentSectionIndex, currentQuestionIndex, goToQuestion]);
+  }, [sections, currentSectionIndex, currentQuestionIndex, navigateQuestion, notifyLockIfNeeded]);
 
   const handleSkip = useCallback(() => {
-    setResponses((prev) => {
-      const newResponses = [...prev];
-      newResponses[currentQuestionIndex] = {
-        ...newResponses[currentQuestionIndex],
-        selectedAnswer: null,
-        visited: true,
-      };
-      return newResponses;
-    });
     const section = sections[currentSectionIndex];
+    if (!section) return;
     if (currentQuestionIndex < section.endIndex) {
-      goToQuestion(currentQuestionIndex + 1);
+      skipQuestion({
+        fromIndex: currentQuestionIndex,
+        toIndex: currentQuestionIndex + 1,
+      });
     } else if (currentSectionIndex < sections.length - 1) {
-      setCurrentSectionIndex((index) => index + 1);
+      const nextSection = sections[currentSectionIndex + 1];
+      skipQuestion({
+        fromIndex: currentQuestionIndex,
+        toIndex: nextSection.startIndex,
+        nextSectionIndex: currentSectionIndex + 1,
+      });
+    } else {
+      skipQuestion({ fromIndex: currentQuestionIndex });
     }
-  }, [currentQuestionIndex, sections, currentSectionIndex, goToQuestion]);
+  }, [currentQuestionIndex, sections, currentSectionIndex, skipQuestion]);
 
   const handlePrevious = useCallback(() => {
-    let shouldShowToast = false;
-    let questionNum = 0;
-
-    setResponses((prev) => {
-      const newResponses = [...prev];
-      if (
-        newResponses[currentQuestionIndex]?.selectedAnswer &&
-        !newResponses[currentQuestionIndex]?.locked &&
-        !newResponses[currentQuestionIndex]?.markedForReview
-      ) {
-        newResponses[currentQuestionIndex] = {
-          ...newResponses[currentQuestionIndex],
-          locked: true,
-        };
-        shouldShowToast = true;
-        questionNum = currentQuestionIndex + 1;
-      }
-      return newResponses;
-    });
-
-    if (shouldShowToast) {
-      toast.info(messages.ANSWER_LOCKED(questionNum), {
-        autoClose: 1500,
-        hideProgressBar: true,
-        toastId: `lock-${questionNum - 1}`,
+    const section = sections[currentSectionIndex];
+    if (!section) return;
+    notifyLockIfNeeded(currentQuestionIndex);
+    if (currentQuestionIndex > section.startIndex) {
+      navigateQuestion({
+        fromIndex: currentQuestionIndex,
+        toIndex: currentQuestionIndex - 1,
+        lockCurrent: true,
       });
     }
-
-    const section = sections[currentSectionIndex];
-    if (currentQuestionIndex > section.startIndex) {
-      goToQuestion(currentQuestionIndex - 1);
-    }
-  }, [sections, currentSectionIndex, currentQuestionIndex, goToQuestion]);
+  }, [sections, currentSectionIndex, currentQuestionIndex, navigateQuestion, notifyLockIfNeeded]);
 
   const handleSaveAndNext = useCallback(() => {
-    // Save & Next: always lock if answered, even if marked for review
-    let shouldShowToast = false;
-    let questionNum = 0;
-
-    setResponses((prev) => {
-      const newResponses = [...prev];
-      newResponses[currentQuestionIndex] = {
-        ...newResponses[currentQuestionIndex],
-        visited: true,
-      };
-      if (
-        newResponses[currentQuestionIndex]?.selectedAnswer &&
-        !newResponses[currentQuestionIndex]?.locked
-      ) {
-        newResponses[currentQuestionIndex] = {
-          ...newResponses[currentQuestionIndex],
-          locked: true,
-          markedForReview: false, // Unmark since it's explicitly saved
-        };
-        shouldShowToast = true;
-        questionNum = currentQuestionIndex + 1;
-      }
-      return newResponses;
-    });
-
-    if (shouldShowToast) {
-      toast.info(messages.ANSWER_LOCKED(questionNum), {
-        autoClose: 1500,
-        hideProgressBar: true,
-        toastId: `lock-${questionNum - 1}`,
-      });
-    }
-
     const section = sections[currentSectionIndex];
+    if (!section) return;
+    notifyLockIfNeeded(currentQuestionIndex, { unmarkOnLock: true });
+
     if (currentQuestionIndex < section.endIndex) {
-      goToQuestion(currentQuestionIndex + 1);
+      navigateQuestion({
+        fromIndex: currentQuestionIndex,
+        toIndex: currentQuestionIndex + 1,
+        lockCurrent: true,
+        unmarkOnLock: true,
+      });
       return;
     }
     if (currentSectionIndex < sections.length - 1) {
-      setCurrentSectionIndex((index) => index + 1);
+      const nextSection = sections[currentSectionIndex + 1];
+      navigateQuestion({
+        fromIndex: currentQuestionIndex,
+        toIndex: nextSection.startIndex,
+        nextSectionIndex: currentSectionIndex + 1,
+        lockCurrent: true,
+        unmarkOnLock: true,
+      });
     }
-  }, [currentQuestionIndex, sections, currentSectionIndex, goToQuestion]);
-
-  const statusCounts = useMemo(
-    () => ({
-      answered: responses.filter((r) => r.selectedAnswer && !r.markedForReview).length,
-      notAnswered: responses.filter((r) => r.visited && !r.selectedAnswer && !r.markedForReview)
-        .length,
-      marked: responses.filter((r) => r.markedForReview && !r.selectedAnswer).length,
-      answeredMarked: responses.filter((r) => r.selectedAnswer && r.markedForReview).length,
-      notVisited: responses.filter((r) => !r.visited).length,
-    }),
-    [responses]
-  );
+  }, [currentQuestionIndex, sections, currentSectionIndex, navigateQuestion, notifyLockIfNeeded]);
 
   // Keyboard shortcuts
   const keyboardShortcuts = useMemo(
@@ -732,13 +701,10 @@ const PracticeMode = () => {
             <button
               onClick={() => {
                 setShowInstructions(false);
-                if (responses[0]) {
-                  const newResponses = [...responses];
-                  newResponses[0].visited = true;
-                  setResponses(newResponses);
-                  questionStartRef.current = Date.now();
-                  lastQuestionIndexRef.current = 0;
+                if (responses[currentQuestionIndex]) {
+                  navigateQuestion({ toIndex: currentQuestionIndex });
                 }
+                resetQuestionClock(currentQuestionIndex);
               }}
               className="flex-1 bg-gradient-to-r from-emerald-600 to-teal-600 text-white py-3 rounded-lg font-semibold hover:from-emerald-700 hover:to-teal-700 transition-colors shadow-lg"
             >
@@ -754,11 +720,6 @@ const PracticeMode = () => {
   const currentResponse = responses[currentQuestionIndex];
   const currentSection = sections[currentSectionIndex];
   const isBookmarked = Boolean(bookmarkMap[currentQuestion?.id]);
-
-  const progressPercent =
-    responses.length > 0
-      ? Math.round((responses.filter((r) => r.selectedAnswer).length / responses.length) * 100)
-      : 0;
 
   return (
     <div className="min-h-screen bg-gray-100 dark:bg-gray-950">
@@ -1284,7 +1245,7 @@ const PracticeMode = () => {
                 Cancel
               </button>
               <button
-                onClick={submitTest}
+                onClick={() => submitTest()}
                 className="flex-1 bg-green-600 text-white py-2 rounded-lg font-semibold hover:bg-green-700 transition-colors"
               >
                 Submit

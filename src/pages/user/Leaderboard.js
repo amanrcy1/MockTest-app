@@ -9,9 +9,15 @@ import { LeaderboardSkeleton } from '../../components/ui/LoadingSkeleton';
 import { getSafePhotoURL } from '../../utils/avatarUtils';
 import { fetchServerLeaderboard } from '../../shared/lib/attemptApi';
 
-// Cache for leaderboard data (keyed by examType_sectionId_weekOffset)
+// Cache for leaderboard data (keyed by userId_examType_sectionId_weekOffset)
 const leaderboardCache = new Map();
+let cachedUserId = null;
 const CACHE_TTL = 5 * 60 * 1000;
+
+export const clearLeaderboardCache = () => {
+  leaderboardCache.clear();
+  cachedUserId = null;
+};
 const getRefreshEpoch = () =>
   typeof window !== 'undefined' ? Number(window.__APP_REFRESH_EPOCH__ || 0) : 0;
 const hideBrokenImage = (e) => {
@@ -56,7 +62,12 @@ const Leaderboard = () => {
     const fetchLeaderboard = async () => {
       if (fetchingRef.current || !currentUser) return;
 
-      const cacheKey = `${examType}_${sectionId || 'full'}_${weekOffset}`;
+      if (cachedUserId && cachedUserId !== currentUser.uid) {
+        leaderboardCache.clear();
+      }
+      cachedUserId = currentUser.uid;
+
+      const cacheKey = `${currentUser.uid}_${examType}_${sectionId || 'full'}_${weekOffset}`;
       const cached = leaderboardCache.get(cacheKey);
       const now = Date.now();
       const refreshEpoch = getRefreshEpoch();

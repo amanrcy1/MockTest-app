@@ -1,18 +1,26 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { STORAGE_KEYS } from '../../shared/config/constants';
 import {
-  formatTime,
   getQuestionStatus,
   getStatusColor,
 } from '../../utils/testUtils';
 import {
   useAntiCheat,
   useTestSession,
+  useAttemptReducer,
   useBookmarks,
   useErrorReport,
 } from '../../hooks';
-import { ViolationModal, PageSpinner, ResumePrompt, ReportModal } from '../../components';
+import {
+  ViolationModal,
+  PageSpinner,
+  ResumePrompt,
+  ReportModal,
+  CountdownText,
+  computeRemainingSeconds,
+} from '../../components';
 import logger from '../../utils/logger';
 import toast, { messages } from '../../utils/toast';
 import { EXAM_PATTERNS } from '../../utils/examPatterns';
@@ -29,24 +37,43 @@ const CustomTest = () => {
   const { settings } = location.state || {};
 
   const [loading, setLoading] = useState(true);
-  const [attemptId, setAttemptId] = useState(null);
-  const [expiresAt, setExpiresAt] = useState(null);
-  const [questions, setQuestions] = useState([]);
-  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
-  const [responses, setResponses] = useState([]);
-  const [timeRemaining, setTimeRemaining] = useState(0);
+  const {
+    state: attemptState,
+    stateRef: attemptStateRef,
+    statusCounts,
+    progressPercent,
+    recordTimeSpent,
+    initAttempt,
+    restoreAttempt,
+    selectAnswer,
+    toggleMark,
+    clearResponse,
+    navigateQuestion,
+    skipQuestion,
+    setSubmittingState,
+    setShowInstantFeedback,
+    revealKey,
+  } = useAttemptReducer();
+  const {
+    attemptId,
+    expiresAt,
+    questions,
+    currentQuestionIndex,
+    responses,
+    submitting,
+    showInstantFeedback,
+    revealedKeys,
+  } = attemptState;
   const [showSubmitModal, setShowSubmitModal] = useState(false);
-  const [showInstantFeedback, setShowInstantFeedback] = useState(false);
-  const [revealedKeys, setRevealedKeys] = useState({});
   const [showResumePrompt, setShowResumePrompt] = useState(false);
   const [resumeData, setResumeData] = useState(null);
   const [showMobilePalette, setShowMobilePalette] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
 
   // Shared hooks
-  const { saveSession, loadSavedSession, clearSession } = useTestSession(
-    'customTestSession',
-    'activeTestSession',
+  const { saveSession, flushSession, loadSavedSession, clearSession } = useTestSession(
+    STORAGE_KEYS.CUSTOM_TEST_SESSION,
+    STORAGE_KEYS.ACTIVE_SESSION,
     { mode: 'custom', examType: settings?.examType, userId: currentUser?.uid, settings }
   );
   const { bookmarkMap, loadBookmarks, toggleBookmark } = useBookmarks(
@@ -123,9 +150,6 @@ const CustomTest = () => {
     return match?.name || null;
   }, [currentQuestionIndex, questions.length, sectionMeta]);
 
-  const timerRef = useRef(null);
-  const questionStartRef = useRef(null);
-  const lastQuestionIndexRef = useRef(null);
   const questionCardRef = useRef(null);
   const submittingRef = useRef(false);
   const [palettePage, setPalettePage] = useState(0);
@@ -142,10 +166,6 @@ const CustomTest = () => {
 
       const serverQuestions = attempt.questions || [];
       const specs = attempt.questionSpecs || [];
-      setAttemptId(attempt.attemptId);
-      setExpiresAt(attempt.expiresAt || null);
-      setQuestions(serverQuestions);
-
       const initialResponses = serverQuestions.map((q, index) => ({
         questionId: q.id,
         selectedAnswer: null,
@@ -156,11 +176,19 @@ const CustomTest = () => {
         marksPerQuestion: specs[index]?.marksPerQuestion ?? 1,
         negativeMarking: specs[index]?.negativeMarking ?? (settings.negativeMarking ? -1 / 3 : 0),
       }));
-      setResponses(initialResponses);
 
-      if (settings.hasTimer) {
-        setTimeRemaining(attempt.durationSeconds ?? settings.timeLimit * 60);
-      }
+      const durationSec = attempt.durationSeconds ?? settings.timeLimit * 60;
+      const effectiveExpiresAt = settings.hasTimer
+        ? attempt.expiresAt || new Date(Date.now() + durationSec * 1000).toISOString()
+        : null;
+
+      initAttempt({
+        attemptId: attempt.attemptId,
+        expiresAt: effectiveExpiresAt,
+        questions: serverQuestions,
+        responses: initialResponses,
+        currentQuestionIndex: 0,
+      });
 
       setLoading(false);
       enterFullscreen();
@@ -169,61 +197,53 @@ const CustomTest = () => {
       toast.error(error?.message || messages.TEST_LOAD_FAILED);
       navigate('/test-selection');
     }
-  }, [navigate, settings, enterFullscreen]);
+  }, [initAttempt, navigate, settings, enterFullscreen]);
 
-  const restoreSession = useCallback((session) => {
-    setAttemptId(session.attemptId || null);
-    setExpiresAt(session.expiresAt || null);
-    setQuestions(session.questions || []);
-    setResponses(session.responses || []);
-    setCurrentQuestionIndex(session.currentQuestionIndex || 0);
-    if (session.expiresAt) {
-      setTimeRemaining(
-        Math.max(0, Math.floor((new Date(session.expiresAt).getTime() - Date.now()) / 1000))
-      );
-    } else {
-      setTimeRemaining(session.timeRemaining || 0);
-    }
-    setShowInstantFeedback(Boolean(session.showInstantFeedback));
-    setRevealedKeys(session.revealedKeys || {});
-    setLoading(false);
-  }, []);
+  const restoreSession = useCallback(
+    (session) => {
+      const effectiveExpiresAt =
+        session.expiresAt ||
+        (settings?.hasTimer && session.timeRemaining
+          ? new Date(Date.now() + session.timeRemaining * 1000).toISOString()
+          : null);
+      restoreAttempt({
+        attemptId: session.attemptId || null,
+        expiresAt: effectiveExpiresAt,
+        questions: session.questions || [],
+        responses: session.responses || [],
+        currentQuestionIndex: session.currentQuestionIndex || 0,
+        submissionPending: Boolean(session.submissionPending),
+        showInstantFeedback: Boolean(session.showInstantFeedback),
+        revealedKeys: session.revealedKeys || {},
+      });
+      setLoading(false);
+    },
+    [restoreAttempt, settings?.hasTimer]
+  );
 
-  const recordTimeSpent = useCallback(() => {
-    if (questionStartRef.current === null || lastQuestionIndexRef.current === null) {
-      return;
-    }
-    const delta = Math.floor((Date.now() - questionStartRef.current) / 1000);
-    if (delta <= 0) {
-      questionStartRef.current = Date.now();
-      return;
-    }
-
-    const indexToUpdate = lastQuestionIndexRef.current;
-    setResponses((prev) => {
-      const updated = [...prev];
-      if (updated[indexToUpdate]) {
-        updated[indexToUpdate] = {
-          ...updated[indexToUpdate],
-          timeTaken: (updated[indexToUpdate].timeTaken || 0) + delta,
-        };
-      }
-      return updated;
-    });
-    questionStartRef.current = Date.now();
-  }, []);
+  const buildSessionSnapshot = useCallback(
+    (overrides = {}) => {
+      const latest = attemptStateRef.current;
+      return {
+        attemptId: latest.attemptId,
+        expiresAt: latest.expiresAt,
+        settings,
+        questions: latest.questions,
+        responses: latest.responses,
+        currentQuestionIndex: latest.currentQuestionIndex,
+        showInstantFeedback: latest.showInstantFeedback,
+        revealedKeys: latest.revealedKeys,
+        submissionPending: latest.submissionPending,
+        ...overrides,
+      };
+    },
+    [attemptStateRef, settings]
+  );
 
   const handleAnswerSelect = async (answer) => {
-    // Don't allow changing answer if already locked
     if (responses[currentQuestionIndex]?.locked) return;
 
-    const newResponses = [...responses];
-    newResponses[currentQuestionIndex] = {
-      ...newResponses[currentQuestionIndex],
-      selectedAnswer: answer,
-      visited: true,
-    };
-    setResponses(newResponses);
+    selectAnswer(answer);
 
     if (settings.showInstantFeedback) {
       setShowInstantFeedback(true);
@@ -235,10 +255,7 @@ const CustomTest = () => {
             questionId: q.id,
             selectedAnswer: answer,
           });
-          setRevealedKeys((prev) => ({
-            ...prev,
-            [q.id]: { correctAnswer: check.correctAnswer, solution: check.solution },
-          }));
+          revealKey(q.id, { correctAnswer: check.correctAnswer, solution: check.solution });
         } catch (err) {
           logger.error('Failed to verify instant feedback answer:', err);
         }
@@ -247,183 +264,143 @@ const CustomTest = () => {
   };
 
   const handleNext = () => {
-    if (settings.showInstantFeedback) {
-      setShowInstantFeedback(false);
-    }
-
-    // Lock the current answer if one was selected (skip if marked for review)
-    if (
-      responses[currentQuestionIndex]?.selectedAnswer &&
-      !responses[currentQuestionIndex]?.markedForReview
-    ) {
-      const lockResponses = [...responses];
-      lockResponses[currentQuestionIndex] = {
-        ...lockResponses[currentQuestionIndex],
-        locked: true,
-      };
-      setResponses(lockResponses);
-    }
-
     if (currentQuestionIndex < questions.length - 1) {
-      recordTimeSpent();
-      const newIndex = currentQuestionIndex + 1;
-      setResponses((prev) => {
-        const newResponses = [...prev];
-        newResponses[newIndex].visited = true;
-        return newResponses;
+      navigateQuestion({
+        fromIndex: currentQuestionIndex,
+        toIndex: currentQuestionIndex + 1,
+        lockCurrent: true,
+        resetInstantFeedback: Boolean(settings.showInstantFeedback),
       });
-      setCurrentQuestionIndex(newIndex);
+    } else {
+      navigateQuestion({
+        fromIndex: currentQuestionIndex,
+        lockCurrent: true,
+        resetInstantFeedback: Boolean(settings.showInstantFeedback),
+      });
     }
   };
 
   const handlePrevious = () => {
-    if (settings.showInstantFeedback) {
-      setShowInstantFeedback(false);
-    }
-
-    // Lock the current answer if one was selected (skip if marked for review)
-    if (
-      responses[currentQuestionIndex]?.selectedAnswer &&
-      !responses[currentQuestionIndex]?.markedForReview
-    ) {
-      const lockResponses = [...responses];
-      lockResponses[currentQuestionIndex] = {
-        ...lockResponses[currentQuestionIndex],
-        locked: true,
-      };
-      setResponses(lockResponses);
-    }
-
     if (currentQuestionIndex > 0) {
-      recordTimeSpent();
-      setCurrentQuestionIndex(currentQuestionIndex - 1);
+      navigateQuestion({
+        fromIndex: currentQuestionIndex,
+        toIndex: currentQuestionIndex - 1,
+        lockCurrent: true,
+        resetInstantFeedback: Boolean(settings.showInstantFeedback),
+      });
+    } else if (settings.showInstantFeedback) {
+      setShowInstantFeedback(false);
     }
   };
 
   const handleMarkForReview = () => {
-    const newResponses = [...responses];
-    newResponses[currentQuestionIndex] = {
-      ...newResponses[currentQuestionIndex],
-      markedForReview: !newResponses[currentQuestionIndex].markedForReview,
-      visited: true,
-    };
-    setResponses(newResponses);
+    toggleMark();
   };
 
   const handleClearResponse = () => {
     if (responses[currentQuestionIndex]?.locked) return;
-
-    const newResponses = [...responses];
-    newResponses[currentQuestionIndex] = {
-      ...newResponses[currentQuestionIndex],
-      selectedAnswer: null,
-    };
-    setResponses(newResponses);
+    clearResponse();
     if (settings.showInstantFeedback) {
       setShowInstantFeedback(false);
     }
   };
 
   const handleSkip = () => {
-    // Mark as visited but NOT locked - user can answer later
-    const newResponses = [...responses];
-    newResponses[currentQuestionIndex] = {
-      ...newResponses[currentQuestionIndex],
-      selectedAnswer: null,
-      visited: true,
-      // Don't lock skipped questions - user can answer them later
-    };
-    setResponses(newResponses);
-    if (settings.showInstantFeedback) {
-      setShowInstantFeedback(false);
-    }
-    // Move to next question
-    if (currentQuestionIndex < questions.length - 1) {
-      recordTimeSpent();
-      const newIndex = currentQuestionIndex + 1;
-      setResponses((prev) => {
-        const updated = [...prev];
-        updated[newIndex].visited = true;
-        return updated;
-      });
-      setCurrentQuestionIndex(newIndex);
-    }
+    const toIndex = currentQuestionIndex < questions.length - 1 ? currentQuestionIndex + 1 : undefined;
+    skipQuestion({
+      fromIndex: currentQuestionIndex,
+      toIndex,
+      resetInstantFeedback: Boolean(settings.showInstantFeedback),
+    });
   };
 
   const goToQuestion = (index) => {
-    if (settings.showInstantFeedback) {
-      setShowInstantFeedback(false);
-    }
-
-    // Lock current question if answered and not marked (palette click = same as Next)
-    const cur = responses[currentQuestionIndex];
-    if (cur?.selectedAnswer && !cur?.locked && !cur?.markedForReview) {
-      const lockResponses = [...responses];
-      lockResponses[currentQuestionIndex] = { ...cur, locked: true };
-      setResponses(lockResponses);
-    }
-
-    recordTimeSpent();
-    setResponses((prev) => {
-      const newResponses = [...prev];
-      newResponses[index] = { ...newResponses[index], visited: true };
-      return newResponses;
+    navigateQuestion({
+      fromIndex: currentQuestionIndex,
+      toIndex: index,
+      lockCurrent: true,
+      resetInstantFeedback: Boolean(settings.showInstantFeedback),
     });
-    setCurrentQuestionIndex(index);
   };
 
   const handleGoToSection = (section) => {
     if (section.startIndex === null) {
       return;
     }
-    recordTimeSpent();
-    setCurrentQuestionIndex(section.startIndex);
+    navigateQuestion({
+      fromIndex: currentQuestionIndex,
+      toIndex: section.startIndex,
+      lockCurrent: false,
+    });
   };
 
-  const submitTest = useCallback(async () => {
-    if (submittingRef.current) return;
-    submittingRef.current = true;
-    try {
-      recordTimeSpent();
-      clearInterval(timerRef.current);
+  const submitTest = useCallback(
+    async (overrideAttempt = null) => {
+      const targetAttemptId = overrideAttempt?.attemptId ?? attemptStateRef.current.attemptId;
+      if (submittingRef.current || !targetAttemptId) return;
+      submittingRef.current = true;
+      setSubmittingState(true, true);
 
-      const {
-        testId,
-        questions: gradedQuestions,
-        responses: gradedResponses,
-        cohortKey,
-      } = await submitServerAttempt({
-        attemptId,
-        responses: responses.map((r) => ({
-          questionId: r.questionId,
-          selectedAnswer: r.selectedAnswer ?? null,
-          markedForReview: Boolean(r.markedForReview),
-          visited: Boolean(r.visited),
-          locked: Boolean(r.locked),
-          timeTaken: Number(r.timeTaken || 0),
-        })),
-      });
-      clearSession();
+      const finalResponses = overrideAttempt?.responses ?? recordTimeSpent();
+      flushSession?.(
+        buildSessionSnapshot({
+          attemptId: targetAttemptId,
+          responses: finalResponses,
+          submissionPending: true,
+        })
+      );
 
-      // Exit fullscreen before navigating to results
-      exitFullscreen();
-
-      navigate(`/test/result/${testId}`, {
-        state: {
+      try {
+        const {
           testId,
           questions: gradedQuestions,
           responses: gradedResponses,
-          examType: settings.examType,
-          testMode: 'custom',
           cohortKey,
-        },
-      });
-    } catch (error) {
-      submittingRef.current = false;
-      logger.error('Error submitting test:', error);
-      toast.error(error?.message || messages.TEST_SUBMIT_FAILED);
-    }
-  }, [attemptId, clearSession, exitFullscreen, navigate, recordTimeSpent, responses, settings]);
+        } = await submitServerAttempt({
+          attemptId: targetAttemptId,
+          responses: finalResponses.map((r) => ({
+            questionId: r.questionId,
+            selectedAnswer: r.selectedAnswer ?? null,
+            markedForReview: Boolean(r.markedForReview),
+            visited: Boolean(r.visited),
+            locked: Boolean(r.locked),
+            timeTaken: Number(r.timeTaken || 0),
+          })),
+        });
+        clearSession();
+
+        // Exit fullscreen before navigating to results
+        exitFullscreen();
+
+        navigate(`/test/result/${testId}`, {
+          state: {
+            testId,
+            questions: gradedQuestions,
+            responses: gradedResponses,
+            examType: settings.examType,
+            testMode: 'custom',
+            cohortKey,
+          },
+        });
+      } catch (error) {
+        submittingRef.current = false;
+        setSubmittingState(false, false);
+        logger.error('Error submitting test:', error);
+        toast.error(error?.message || messages.TEST_SUBMIT_FAILED);
+      }
+    },
+    [
+      attemptStateRef,
+      buildSessionSnapshot,
+      clearSession,
+      exitFullscreen,
+      flushSession,
+      navigate,
+      recordTimeSpent,
+      setSubmittingState,
+      settings,
+    ]
+  );
 
   const handleAutoSubmit = useCallback(() => {
     toast.info(messages.TIME_UP);
@@ -445,7 +422,18 @@ const CustomTest = () => {
       (s) => s.settings?.examType === settings.examType && s.questions?.length && Boolean(s.attemptId)
     );
     if (saved) {
-      if (location.state?.resume) {
+      const isExpired =
+        Boolean(settings.hasTimer && saved.expiresAt) &&
+        computeRemainingSeconds(saved.expiresAt, 1) <= 0;
+      if (saved.submissionPending || isExpired) {
+        restoreSession(saved);
+        setTimeout(() => {
+          submitTestRef.current?.({
+            attemptId: saved.attemptId,
+            responses: saved.responses,
+          });
+        }, 0);
+      } else if (location.state?.resume) {
         restoreSession(saved);
       } else {
         setResumeData(saved);
@@ -464,69 +452,32 @@ const CustomTest = () => {
 
   useEffect(() => {
     if (loading || questions.length === 0) return;
-    saveSession({
-      attemptId,
-      expiresAt,
-      settings,
-      questions,
-      responses,
-      currentQuestionIndex,
-      timeRemaining,
-      showInstantFeedback,
-      revealedKeys,
-    });
+    saveSession(buildSessionSnapshot());
   }, [
     saveSession,
+    buildSessionSnapshot,
     loading,
-    attemptId,
-    expiresAt,
-    settings,
-    questions,
+    questions.length,
     responses,
     currentQuestionIndex,
-    timeRemaining,
     showInstantFeedback,
     revealedKeys,
   ]);
 
+  // Synchronously flush draft on pagehide/beforeunload
   useEffect(() => {
-    if (loading || questions.length === 0) {
-      return;
-    }
-    if (lastQuestionIndexRef.current === null) {
-      lastQuestionIndexRef.current = currentQuestionIndex;
-      questionStartRef.current = Date.now();
-      return;
-    }
-    if (lastQuestionIndexRef.current !== currentQuestionIndex) {
-      lastQuestionIndexRef.current = currentQuestionIndex;
-      questionStartRef.current = Date.now();
-    }
-  }, [currentQuestionIndex, loading, questions.length]);
-
-  useEffect(() => {
-    if (settings?.hasTimer && timeRemaining > 0 && !loading) {
-      timerRef.current = setInterval(() => {
-        let shouldAutoSubmit = false;
-
-        setTimeRemaining((prev) => {
-          if (prev <= 1) {
-            shouldAutoSubmit = true;
-            return 0;
-          }
-          return prev - 1;
-        });
-
-        // Call autosubmit outside of setState to avoid React warning
-        if (shouldAutoSubmit) {
-          setTimeout(() => handleAutoSubmit(), 0);
-        }
-      }, 1000);
-
-      return () => clearInterval(timerRef.current);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handleAutoSubmit, loading, settings]);
+    if (loading || questions.length === 0) return undefined;
+    const handleBeforeUnload = () => {
+      const finalResponses = recordTimeSpent();
+      flushSession?.(buildSessionSnapshot({ responses: finalResponses }));
+    };
+    window.addEventListener('pagehide', handleBeforeUnload);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('pagehide', handleBeforeUnload);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [loading, questions.length, recordTimeSpent, flushSession, buildSessionSnapshot]);
 
   if (loading) {
     return <PageSpinner message="Loading custom test..." />;
@@ -561,20 +512,6 @@ const CustomTest = () => {
     effectiveCorrectAnswer && currentResponse.selectedAnswer === effectiveCorrectAnswer
   );
   const isBookmarked = Boolean(bookmarkMap[currentQuestion.id]);
-
-  const statusCounts = {
-    answered: responses.filter((r) => r.selectedAnswer && !r.markedForReview).length,
-    notAnswered: responses.filter((r) => r.visited && !r.selectedAnswer && !r.markedForReview)
-      .length,
-    marked: responses.filter((r) => r.markedForReview && !r.selectedAnswer).length,
-    answeredMarked: responses.filter((r) => r.selectedAnswer && r.markedForReview).length,
-    notVisited: responses.filter((r) => !r.visited).length,
-  };
-
-  const progressPercent =
-    responses.length > 0
-      ? Math.round((responses.filter((r) => r.selectedAnswer).length / responses.length) * 100)
-      : 0;
 
   return (
     <div className="min-h-screen bg-gray-100 dark:bg-gray-950">
@@ -613,10 +550,14 @@ const CustomTest = () => {
               {settings.hasTimer && (
                 <div className="text-center">
                   <p className="text-sm text-gray-600 dark:text-gray-400">Time Remaining</p>
-                  <p
-                    className={`text-2xl font-bold ${timeRemaining < 300 ? 'text-red-600' : 'text-blue-600'}`}
-                  >
-                    {formatTime(timeRemaining)}
+                  <p className="text-2xl font-bold">
+                    <CountdownText
+                      expiresAt={expiresAt}
+                      paused={loading || showResumePrompt || submitting}
+                      onExpire={handleAutoSubmit}
+                      criticalClassName="text-red-600"
+                      warningClassName="text-red-600"
+                    />
                   </p>
                 </div>
               )}
@@ -684,10 +625,13 @@ const CustomTest = () => {
             </div>
             {settings.hasTimer && (
               <div className="flex justify-center items-center bg-gray-50 dark:bg-gray-700 rounded-lg p-2">
-                <p
-                  className={`text-lg font-bold ${timeRemaining < 300 ? 'text-red-600 animate-pulse' : 'text-blue-600'}`}
-                >
-                  {formatTime(timeRemaining)}
+                <p className="text-lg font-bold">
+                  <CountdownText
+                    expiresAt={expiresAt}
+                    paused={loading || showResumePrompt || submitting}
+                    warningClassName="text-red-600 animate-pulse"
+                    criticalClassName="text-red-600 animate-pulse"
+                  />
                 </p>
               </div>
             )}
@@ -1059,7 +1003,7 @@ const CustomTest = () => {
                 Cancel
               </button>
               <button
-                onClick={submitTest}
+                onClick={() => submitTest()}
                 className="flex-1 bg-green-600 text-white py-3 rounded-lg font-semibold hover:bg-green-700 transition-colors"
               >
                 Submit

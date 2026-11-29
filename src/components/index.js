@@ -21,7 +21,7 @@ export { default as TopNav } from './layout/TopNav';
 // Test Components
 export { default as QuestionCard } from './test/QuestionCard';
 export { default as QuestionPalette } from './test/QuestionPalette';
-export { default as Timer } from './test/Timer';
+export { default as Timer, CountdownText, computeRemainingSeconds } from './test/Timer';
 export { default as ViolationModal } from './test/ViolationModal';
 
 // Auth

@@ -11,6 +11,7 @@ export { useOptimizedFetch, usePaginatedFetch, useInfiniteScroll } from './useOp
 export { default as useTestState } from './useTestState';
 export { default as useVisibilityTracking } from './useVisibilityTracking';
 export { useTestSession } from './useTestSession';
+export { useAttemptReducer } from './useAttemptReducer';
 export { useBookmarks } from './useBookmarks';
 export { useErrorReport } from './useErrorReport';
 export { useSessionTimeout } from './useSessionTimeout';
