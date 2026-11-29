@@ -58,6 +58,15 @@ describe('Firestore & Storage Security Rules', () => {
         lastLoginAt: '2026-01-01T00:00:00.000Z',
         loginCount: 1,
       });
+      await setDoc(doc(db, 'users', 'student-no-roles'), {
+        userId: 'student-no-roles',
+        name: 'Legacy Student',
+        email: 'legacy@example.com',
+        onboardingComplete: true,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastLoginAt: '2026-01-01T00:00:00.000Z',
+        loginCount: 1,
+      });
       await setDoc(doc(db, 'users', 'admin-1'), {
         userId: 'admin-1',
         name: 'Admin User',
@@ -115,6 +124,20 @@ describe('Firestore & Storage Security Rules', () => {
 
     const superDb = testEnv.authenticatedContext('super-1').firestore();
     await assertSucceeds(updateDoc(doc(superDb, 'users', 'user-1'), { isAdmin: true }));
+  });
+
+  it('allows a student without optional role fields to edit display name while denying role changes', async () => {
+    const studentDb = testEnv.authenticatedContext('student-no-roles').firestore();
+
+    await assertSucceeds(
+      updateDoc(doc(studentDb, 'users', 'student-no-roles'), { name: 'Updated Name' })
+    );
+    await assertFails(
+      updateDoc(doc(studentDb, 'users', 'student-no-roles'), { isAdmin: true })
+    );
+    await assertFails(
+      updateDoc(doc(studentDb, 'users', 'student-no-roles'), { isSuperAdmin: true })
+    );
   });
 
   it('protects questionKeys, testAttempts, and private tests from unauthorized reads/writes', async () => {

@@ -91,6 +91,15 @@ export async function fetchServerAttemptResult(testId, { includePercentile = tru
   return parseApiResponse(response, 'Failed to load test result.');
 }
 
+export async function fetchBookmarkedReviewQuestions() {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${getApiBaseUrl()}/attempt-result?scope=bookmarks`, {
+    method: 'GET',
+    headers,
+  });
+  return parseApiResponse(response, 'Failed to load bookmarked questions.');
+}
+
 export async function fetchServerLeaderboard({ examType, sectionId = null, weekOffset = 0 }) {
   const headers = await getAuthHeaders();
   const params = new URLSearchParams({

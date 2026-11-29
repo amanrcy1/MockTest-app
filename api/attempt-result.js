@@ -9,6 +9,95 @@ import {
 } from './_attemptEngine.js';
 import { fetchQuestionsAndKeysByIds } from './_questionStore.js';
 
+async function handleBookmarkReview(req, res, decodedToken) {
+  const db = admin.firestore();
+  const bookmarksSnap = await db
+    .collection('bookmarks')
+    .where('userId', '==', decodedToken.uid)
+    .get();
+
+  const rawBookmarks = bookmarksSnap.docs.map((docSnap) => ({
+    id: docSnap.id,
+    ...docSnap.data(),
+  }));
+
+  if (rawBookmarks.length === 0) {
+    return res.status(200).json({ bookmarks: [] });
+  }
+
+  const questionIds = Array.from(
+    new Set(rawBookmarks.map((b) => b.questionId).filter(Boolean))
+  );
+
+  const adminUser = await isUserAdmin(decodedToken.uid);
+  const unlockedQuestionIds = new Set();
+  const activeUnreleasedExamQuestionIds = new Set();
+
+  const [{ questionsById, keysById }, testsSnap, attemptsSnap] = await Promise.all([
+    fetchQuestionsAndKeysByIds(questionIds),
+    adminUser
+      ? Promise.resolve(null)
+      : db
+          .collection('tests')
+          .where('userId', '==', decodedToken.uid)
+          .where('completed', '==', true)
+          .get(),
+    adminUser
+      ? Promise.resolve(null)
+      : db.collection('testAttempts').where('userId', '==', decodedToken.uid).get(),
+  ]);
+
+  if (!adminUser) {
+    testsSnap?.forEach((docSnap) => {
+      const qIds = docSnap.data()?.questions;
+      if (Array.isArray(qIds)) {
+        qIds.forEach((id) => unlockedQuestionIds.add(id));
+      }
+    });
+
+    const nowMs = Date.now();
+    attemptsSnap?.forEach((docSnap) => {
+      const attempt = docSnap.data() || {};
+      if (attempt.allowInstantReveal && Array.isArray(attempt.revealedQuestionIds)) {
+        attempt.revealedQuestionIds.forEach((id) => unlockedQuestionIds.add(id));
+      }
+      if (
+        attempt.status === 'in_progress' &&
+        !attempt.allowInstantReveal &&
+        (attempt.expiresAtMs == null || attempt.expiresAtMs > nowMs) &&
+        Array.isArray(attempt.questionIds)
+      ) {
+        attempt.questionIds.forEach((id) => activeUnreleasedExamQuestionIds.add(id));
+      }
+    });
+  }
+
+  const bookmarks = rawBookmarks
+    .map((item) => {
+      const q = questionsById[item.questionId];
+      if (!q) return null;
+
+      const key = keysById[item.questionId];
+      const solutionUnlocked =
+        adminUser ||
+        (unlockedQuestionIds.has(item.questionId) &&
+          !activeUnreleasedExamQuestionIds.has(item.questionId));
+
+      return {
+        ...item,
+        solutionUnlocked,
+        question: {
+          ...stripProtectedFields(q),
+          correctAnswer: solutionUnlocked ? (key?.correctAnswer ?? null) : null,
+          solution: solutionUnlocked ? key?.solution || key?.explanation || '' : null,
+        },
+      };
+    })
+    .filter(Boolean);
+
+  return res.status(200).json({ bookmarks });
+}
+
 export default async function handler(req, res) {
   const originAllowed = applyCors(req, res, { methods: 'GET, OPTIONS' });
   if (req.method === 'OPTIONS') return res.status(originAllowed ? 200 : 403).end();
@@ -24,6 +113,11 @@ export default async function handler(req, res) {
 
   try {
     const url = new URL(req.url, 'http://localhost');
+    const scope = req.query?.scope || url.searchParams.get('scope');
+    if (scope === 'bookmarks') {
+      return await handleBookmarkReview(req, res, decodedToken);
+    }
+
     const testId = req.query?.testId || url.searchParams.get('testId');
     const includePercentile =
       (req.query?.includePercentile ?? url.searchParams.get('includePercentile')) !== 'false';

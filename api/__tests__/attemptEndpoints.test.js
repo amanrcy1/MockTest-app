@@ -5,22 +5,25 @@ const mockState = {
   isAdmin: false,
   attempts: new Map(),
   tests: new Map(),
+  bookmarks: new Map(),
   leaderboards: new Map(),
   questions: new Map(),
   keys: new Map(),
 };
 
 vi.mock('../_firebaseAdmin.js', () => {
+  const getStore = (collectionName) => {
+    if (collectionName === 'testAttempts') return mockState.attempts;
+    if (collectionName === 'tests') return mockState.tests;
+    if (collectionName === 'bookmarks') return mockState.bookmarks;
+    return mockState.leaderboards;
+  };
+
   const createDocRef = (collectionName, docId) => ({
     _collectionName: collectionName,
     _docId: docId,
     async get() {
-      const store =
-        collectionName === 'testAttempts'
-          ? mockState.attempts
-          : collectionName === 'tests'
-            ? mockState.tests
-            : mockState.leaderboards;
+      const store = getStore(collectionName);
       const data = store.get(docId);
       return {
         exists: Boolean(data),
@@ -29,21 +32,10 @@ vi.mock('../_firebaseAdmin.js', () => {
       };
     },
     async set(data) {
-      const store =
-        collectionName === 'testAttempts'
-          ? mockState.attempts
-          : collectionName === 'tests'
-            ? mockState.tests
-            : mockState.leaderboards;
-      store.set(docId, { ...data });
+      getStore(collectionName).set(docId, { ...data });
     },
     async update(patch) {
-      const store =
-        collectionName === 'testAttempts'
-          ? mockState.attempts
-          : collectionName === 'tests'
-            ? mockState.tests
-            : mockState.leaderboards;
+      const store = getStore(collectionName);
       const existing = store.get(docId) || {};
       const next = { ...existing };
       for (const [k, v] of Object.entries(patch)) {
@@ -57,23 +49,26 @@ vi.mock('../_firebaseAdmin.js', () => {
     },
   });
 
+  const makeQuery = (collectionName, filters = []) => ({
+    where: (field, op, value) => makeQuery(collectionName, [...filters, { field, op, value }]),
+    async get() {
+      const store = getStore(collectionName);
+      const docs = [];
+      for (const [id, data] of store.entries()) {
+        const matches = filters.every((f) => f.op === '==' && data[f.field] === f.value);
+        if (matches) {
+          docs.push({ id, data: () => ({ ...data }) });
+        }
+      }
+      return { docs, forEach: (cb) => docs.forEach(cb) };
+    },
+  });
+
   let txLock = Promise.resolve();
   const firestoreInstance = {
     collection: (name) => ({
       doc: (id) => createDocRef(name, id),
-      where: () => ({
-        where: () => ({
-          where: () => ({
-            async get() {
-              const docs = [];
-              for (const [id, data] of mockState.tests.entries()) {
-                docs.push({ id, data: () => ({ ...data }) });
-              }
-              return { docs, forEach: (cb) => docs.forEach(cb) };
-            },
-          }),
-        }),
-      }),
+      where: (field, op, value) => makeQuery(name, [{ field, op, value }]),
     }),
     async runTransaction(fn) {
       const run = txLock.then(() => {
@@ -155,6 +150,7 @@ describe('attempt and result API endpoints', () => {
     mockState.isAdmin = false;
     mockState.attempts.clear();
     mockState.tests.clear();
+    mockState.bookmarks.clear();
     mockState.leaderboards.clear();
     mockState.questions.clear();
     mockState.keys.clear();
@@ -304,5 +300,117 @@ describe('attempt and result API endpoints', () => {
       res
     );
     expect(res.statusCode).toBe(403);
+  });
+
+  it('withholds unreleased exam solutions for bookmarks alone and unlocks only after completion or practice reveal', async () => {
+    const { default: resultHandler } = await import('../attempt-result.js');
+
+    mockState.questions.set('q2', {
+      id: 'q2',
+      examType: 'CDS',
+      subject: 'Math',
+      topic: 'Algebra',
+      questionText: 'Practice Q',
+      options: { A: '1', B: '2', C: '3', D: '4' },
+    });
+    mockState.keys.set('q2', {
+      correctAnswer: 'C',
+      solution: 'Practice solution.',
+    });
+
+    mockState.questions.set('q3', {
+      id: 'q3',
+      examType: 'CDS',
+      subject: 'GK',
+      topic: 'Polity',
+      questionText: 'Active Exam Q',
+      options: { A: 'X', B: 'Y', C: 'Z', D: 'W' },
+    });
+    mockState.keys.set('q3', {
+      correctAnswer: 'D',
+      solution: 'Unreleased exam solution.',
+    });
+
+    // User bookmarked q1, q2, q3 (plus q3 is in an active unreleased exam, q1 only bookmarked)
+    mockState.bookmarks.set('b1', { userId: 'owner-1', questionId: 'q1', examType: 'CDS' });
+    mockState.bookmarks.set('b2', { userId: 'owner-1', questionId: 'q2', examType: 'CDS' });
+    mockState.bookmarks.set('b3', { userId: 'owner-1', questionId: 'q3', examType: 'CDS' });
+
+    mockState.attempts.set('att-active-exam', {
+      userId: 'owner-1',
+      status: 'in_progress',
+      allowInstantReveal: false,
+      questionIds: ['q3'],
+      expiresAtMs: Date.now() + 60_000,
+    });
+    // Even if q3 was previously in a completed test, active unreleased exam keeps it locked
+    mockState.tests.set('old-test', {
+      userId: 'owner-1',
+      completed: true,
+      questions: ['q3'],
+    });
+    // q2 was revealed in practice
+    mockState.attempts.set('att-practice', {
+      userId: 'owner-1',
+      status: 'in_progress',
+      allowInstantReveal: true,
+      revealedQuestionIds: ['q2'],
+    });
+
+    const res1 = makeRes();
+    await resultHandler(
+      {
+        method: 'GET',
+        url: '/api/attempt-result?scope=bookmarks',
+        query: { scope: 'bookmarks' },
+        headers: { authorization: 'Bearer tok', host: 'mockzam.vercel.app' },
+      },
+      res1
+    );
+
+    expect(res1.statusCode).toBe(200);
+    const byId = Object.fromEntries(res1.body.bookmarks.map((b) => [b.questionId, b]));
+    // q1: bookmark alone -> locked
+    expect(byId.q1.solutionUnlocked).toBe(false);
+    expect(byId.q1.question.correctAnswer).toBeNull();
+    expect(byId.q1.question.solution).toBeNull();
+    // q2: practice revealed -> unlocked
+    expect(byId.q2.solutionUnlocked).toBe(true);
+    expect(byId.q2.question.correctAnswer).toBe('C');
+    expect(byId.q2.question.solution).toBe('Practice solution.');
+    // q3: active unreleased exam -> locked
+    expect(byId.q3.solutionUnlocked).toBe(false);
+    expect(byId.q3.question.correctAnswer).toBeNull();
+    expect(byId.q3.question.solution).toBeNull();
+
+    // Finalizing the active exam and completing a test with q1 unlocks both
+    mockState.attempts.set('att-active-exam', {
+      userId: 'owner-1',
+      status: 'finalized',
+      allowInstantReveal: false,
+      questionIds: ['q3'],
+    });
+    mockState.tests.set('new-test', {
+      userId: 'owner-1',
+      completed: true,
+      questions: ['q1', 'q3'],
+    });
+
+    const res2 = makeRes();
+    await resultHandler(
+      {
+        method: 'GET',
+        url: '/api/attempt-result?scope=bookmarks',
+        query: { scope: 'bookmarks' },
+        headers: { authorization: 'Bearer tok', host: 'mockzam.vercel.app' },
+      },
+      res2
+    );
+
+    const byIdAfter = Object.fromEntries(res2.body.bookmarks.map((b) => [b.questionId, b]));
+    expect(byIdAfter.q1.solutionUnlocked).toBe(true);
+    expect(byIdAfter.q1.question.correctAnswer).toBe('B');
+    expect(byIdAfter.q3.solutionUnlocked).toBe(true);
+    expect(byIdAfter.q3.question.correctAnswer).toBe('D');
   });
 });

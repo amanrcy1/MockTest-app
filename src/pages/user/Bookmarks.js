@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { collection, deleteDoc, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
+import { deleteDoc, doc } from 'firebase/firestore';
 import toast, { messages } from '../../utils/toast';
 import { motion, AnimatePresence } from 'framer-motion';
 import { db } from '../../config/firebase';
@@ -8,6 +8,7 @@ import { useAuth } from '../../context/AuthContext';
 import { BottomNav } from '../../components';
 import { TopNav } from '../../components';
 import logger from '../../utils/logger';
+import { fetchBookmarkedReviewQuestions } from '../../shared/lib/attemptApi';
 
 // Expandable Question Card Component
 const BookmarkCard = ({ item, index, onRemove }) => {
@@ -159,30 +160,39 @@ const BookmarkCard = ({ item, index, onRemove }) => {
               </div>
 
               {/* Explanation */}
-              {explanation && (
-                <div className="bg-blue-50 dark:bg-blue-900/20 rounded-xl p-4 border border-blue-200 dark:border-blue-800">
-                  <div className="flex items-center gap-2 mb-2">
-                    <svg
-                      className="w-5 h-5 text-blue-600 dark:text-blue-400"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2}
-                        d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                      />
-                    </svg>
-                    <span className="font-semibold text-blue-800 dark:text-blue-200 text-sm">
-                      Explanation
-                    </span>
-                  </div>
-                  <p className="text-sm text-blue-700 dark:text-blue-300 leading-relaxed">
-                    {explanation}
+              {item.solutionUnlocked === false ? (
+                <div className="bg-amber-50 dark:bg-amber-900/20 rounded-xl p-4 border border-amber-200 dark:border-amber-800">
+                  <p className="text-sm text-amber-800 dark:text-amber-200 leading-relaxed">
+                    Answer and explanation are locked until you complete a test or reveal this
+                    question in practice.
                   </p>
                 </div>
+              ) : (
+                explanation && (
+                  <div className="bg-blue-50 dark:bg-blue-900/20 rounded-xl p-4 border border-blue-200 dark:border-blue-800">
+                    <div className="flex items-center gap-2 mb-2">
+                      <svg
+                        className="w-5 h-5 text-blue-600 dark:text-blue-400"
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth={2}
+                          d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+                        />
+                      </svg>
+                      <span className="font-semibold text-blue-800 dark:text-blue-200 text-sm">
+                        Explanation
+                      </span>
+                    </div>
+                    <p className="text-sm text-blue-700 dark:text-blue-300 leading-relaxed">
+                      {explanation}
+                    </p>
+                  </div>
+                )
               )}
 
               {/* Remove Button */}
@@ -211,7 +221,9 @@ const BookmarkCard = ({ item, index, onRemove }) => {
       {/* Quick Remove when collapsed */}
       {!isExpanded && (
         <div className="px-4 py-3 bg-gray-50 dark:bg-gray-700/50 flex items-center justify-between">
-          <span className="text-xs text-gray-500 dark:text-gray-400">Tap to view answer</span>
+          <span className="text-xs text-gray-500 dark:text-gray-400">
+            {item.solutionUnlocked === false ? 'Solution locked' : 'Tap to view answer'}
+          </span>
           <button
             onClick={(e) => {
               e.stopPropagation();
@@ -248,26 +260,8 @@ const Bookmarks = () => {
     }
     try {
       setLoading(true);
-      const q = query(collection(db, 'bookmarks'), where('userId', '==', currentUser.uid));
-      const snapshot = await getDocs(q);
-      const docs = snapshot.docs.map((docSnap) => ({
-        id: docSnap.id,
-        ...docSnap.data(),
-      }));
-
-      const questionDocs = await Promise.all(
-        docs.map((item) => getDoc(doc(db, 'questions', item.questionId)))
-      );
-
-      const merged = docs.map((item, index) => {
-        const questionDoc = questionDocs[index];
-        return {
-          ...item,
-          question: questionDoc.exists() ? { id: questionDoc.id, ...questionDoc.data() } : null,
-        };
-      });
-
-      setBookmarks(merged.filter((item) => item.question));
+      const data = await fetchBookmarkedReviewQuestions();
+      setBookmarks((data.bookmarks || []).filter((item) => item.question));
     } catch (error) {
       logger.error('Error fetching bookmarks:', error);
       toast.error(messages.BOOKMARKS_LOAD_FAILED);
