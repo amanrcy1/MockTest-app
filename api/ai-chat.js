@@ -1,5 +1,6 @@
-﻿// Vercel Serverless Function for AI Doubt Resolver Chat
+// Vercel Serverless Function for AI Doubt Resolver Chat
 import admin from 'firebase-admin';
+import { applyCors } from './_cors.js';
 
 if (!admin.apps.length) {
   const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
@@ -28,11 +29,6 @@ const RESPONSE_CACHE = new Map();
 const PROFILE_CACHE_TTL_MS = 10 * 60_000;
 const PROFILE_CACHE_MAX_ENTRIES = 300;
 const USER_PROFILE_CACHE = new Map();
-
-const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || 'https://amanrcy.vercel.app,http://localhost:3000')
-  .split(',')
-  .map((o) => o.trim())
-  .filter(Boolean);
 
 function truncate(str, maxLen) {
   if (typeof str !== 'string') return '';
@@ -913,14 +909,7 @@ async function isRateLimited(uid) {
 }
 
 export default async function handler(req, res) {
-  const origin = req.headers.origin || '';
-  const originAllowed = !origin || ALLOWED_ORIGINS.includes(origin);
-
-  if (originAllowed && origin) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-  }
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  const originAllowed = applyCors(req, res);
 
   if (req.method === 'OPTIONS') return res.status(originAllowed ? 200 : 403).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });

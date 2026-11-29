@@ -1,5 +1,6 @@
 // Vercel Serverless Function for AI Explanations
 import admin from 'firebase-admin';
+import { applyCors } from './_cors.js';
 
 if (!admin.apps.length) {
   const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
@@ -66,9 +67,6 @@ async function verifyAuth(req) {
   catch { return null; }
 }
 
-const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || 'https://amanrcy.vercel.app,http://localhost:3000')
-  .split(',').map(o => o.trim());
-
 // Detect if question involves math/calculation
 function isMathQuestion(subject, topic, questionText) {
   const lower = `${subject} ${topic} ${questionText}`.toLowerCase();
@@ -133,13 +131,7 @@ async function callGroq(messages, models, groqApiKey) {
 }
 
 export default async function handler(req, res) {
-  const origin = req.headers.origin || '';
-  const originAllowed = !origin || ALLOWED_ORIGINS.includes(origin);
-  if (originAllowed && origin) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-  }
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  const originAllowed = applyCors(req, res);
 
   if (req.method === 'OPTIONS') return res.status(originAllowed ? 200 : 403).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
