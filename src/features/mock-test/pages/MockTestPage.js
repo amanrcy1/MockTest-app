@@ -345,7 +345,7 @@ const MockTest = () => {
         }
       } catch (error) {
         submittingRef.current = false;
-        setSubmittingState(false, false);
+        setSubmittingState(false);
         logger.error('Error submitting test:', error);
         toast.error(error?.message || messages.TEST_SUBMIT_FAILED);
       }

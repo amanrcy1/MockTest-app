@@ -176,10 +176,27 @@ const FloatingParticles = () => {
   );
 };
 
+const isEmulatorAuthEnabled =
+  import.meta.env.VITE_USE_FIREBASE_EMULATOR === 'true' &&
+  String(import.meta.env.VITE_FIREBASE_PROJECT_ID || '').startsWith('demo-');
+
 const Auth = () => {
   const [loading, setLoading] = useState(false);
-  const { loginWithGoogle } = useAuth();
+  const [emulatorEmail, setEmulatorEmail] = useState('');
+  const [emulatorPassword, setEmulatorPassword] = useState('');
+  const { loginWithGoogle, loginWithEmail } = useAuth();
   const navigate = useNavigate();
+
+  const handleEmulatorSignIn = async (event) => {
+    event.preventDefault();
+    if (loading || !emulatorEmail || !emulatorPassword) return;
+    setLoading(true);
+    const result = await loginWithEmail(emulatorEmail.trim(), emulatorPassword);
+    if (!result?.success) {
+      setLoading(false);
+      toast.error(result?.error || 'Emulator sign-in failed.');
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     if (loading) return;
@@ -369,6 +386,41 @@ const Auth = () => {
               </>
             )}
           </motion.button>
+
+          {isEmulatorAuthEnabled && (
+            <form
+              onSubmit={handleEmulatorSignIn}
+              data-testid="emulator-login-form"
+              className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-700 space-y-2.5"
+            >
+              <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                Local Emulator Sign-In
+              </p>
+              <input
+                type="email"
+                value={emulatorEmail}
+                onChange={(e) => setEmulatorEmail(e.target.value)}
+                placeholder="student-a@demo.mocktest"
+                aria-label="Emulator email"
+                className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+              />
+              <input
+                type="password"
+                value={emulatorPassword}
+                onChange={(e) => setEmulatorPassword(e.target.value)}
+                placeholder="Password"
+                aria-label="Emulator password"
+                className="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+              />
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2 px-3 text-sm font-semibold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                Sign in (Emulator)
+              </button>
+            </form>
+          )}
 
           {/* Info text */}
           <p className="mt-6 text-center text-xs text-gray-400 dark:text-gray-500">

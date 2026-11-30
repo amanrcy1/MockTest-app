@@ -12,6 +12,7 @@ import {
   signOut,
   onAuthStateChanged,
   GoogleAuthProvider,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
@@ -316,6 +317,30 @@ export const AuthProvider = ({ children }) => {
   }, [configurePersistence, ensureGoogleUserProfile]);
 
   // ------------------------------------------
+  // EMULATOR EMAIL SIGN-IN (local demo-* only)
+  // ------------------------------------------
+  const loginWithEmail = useCallback(
+    async (email, password) => {
+      if (
+        import.meta.env.VITE_USE_FIREBASE_EMULATOR !== 'true' ||
+        !String(import.meta.env.VITE_FIREBASE_PROJECT_ID || '').startsWith('demo-')
+      ) {
+        return { success: false, error: 'Email login is only available in local emulator mode.' };
+      }
+      try {
+        await configurePersistence();
+        const credential = await signInWithEmailAndPassword(auth, email, password);
+        await fetchUserDetails(credential.user.uid);
+        return { success: true };
+      } catch (error) {
+        logger.error('Emulator email sign-in error:', error);
+        return { success: false, error: getErrorMessage(error) };
+      }
+    },
+    [configurePersistence, fetchUserDetails]
+  );
+
+  // ------------------------------------------
   // LOGOUT
   // ------------------------------------------
   const logout = useCallback(async () => {
@@ -449,9 +474,10 @@ export const AuthProvider = ({ children }) => {
       loading,
       logout,
       loginWithGoogle,
+      loginWithEmail,
       refreshUserDetails,
     }),
-    [currentUser, userDetails, loading, logout, loginWithGoogle, refreshUserDetails]
+    [currentUser, userDetails, loading, logout, loginWithGoogle, loginWithEmail, refreshUserDetails]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

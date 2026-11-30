@@ -37,12 +37,22 @@ function normalizePrivateKey(raw) {
 export function ensureFirebaseAdmin() {
   if (admin.apps.length) return admin.app();
 
+  const usingEmulator = Boolean(
+    process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST
+  );
   const rawProjectId = (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
   const projectId = rawProjectId && rawProjectId !== 'your_project_id' ? rawProjectId : undefined;
+
+  if (usingEmulator && (!projectId || !projectId.startsWith('demo-'))) {
+    throw new Error(
+      `Refusing to run Firebase Admin against non-demo project (${projectId || 'unset'}) while emulator env is active.`
+    );
+  }
+
   const clientEmail = normalizeClientEmail(process.env.FIREBASE_CLIENT_EMAIL);
   const privateKey = normalizePrivateKey(process.env.FIREBASE_PRIVATE_KEY);
 
-  if (projectId && clientEmail && privateKey) {
+  if (!usingEmulator && projectId && clientEmail && privateKey) {
     try {
       const app = admin.initializeApp({
         credential: admin.credential.cert({ projectId, clientEmail, privateKey }),
@@ -55,7 +65,9 @@ export function ensureFirebaseAdmin() {
     }
   }
 
-  firestoreEnabled = Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS);
+  firestoreEnabled = Boolean(
+    process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.FIRESTORE_EMULATOR_HOST
+  );
   return admin.initializeApp(projectId ? { projectId } : undefined);
 }
 

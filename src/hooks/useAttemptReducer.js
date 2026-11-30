@@ -346,6 +346,13 @@ export const useAttemptReducer = () => {
   }, []);
 
   const setSubmittingState = useCallback((submitting, submissionPending) => {
+    stateRef.current = {
+      ...stateRef.current,
+      submitting: Boolean(submitting),
+      ...(submissionPending !== undefined
+        ? { submissionPending: Boolean(submissionPending) }
+        : {}),
+    };
     dispatch({
       type: ATTEMPT_ACTIONS.SET_SUBMITTING,
       payload: { submitting, submissionPending },
